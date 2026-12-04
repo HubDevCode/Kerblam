@@ -15,6 +15,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # CMake 4 rifiuta il CMakeLists.txt di SDL2 (cmake_minimum_required < 3.5)
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
@@ -36,7 +38,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             features: bundled-sdl
           - name: macos-aarch64
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
             features: bundled-sdl
           - name: macos-x86_64
