@@ -1,6 +1,7 @@
 //! Dati persistenti: l'identità di kerblam! e i computer associati.
 
 use crate::crypto::LocalIdentity;
+use crate::ui::FpsMode;
 use anyhow::{Context, Result};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -118,6 +119,37 @@ impl Store {
             }
             Err(e) => tracing::warn!("impossibile serializzare i dispositivi: {e}"),
         }
+    }
+}
+
+/// Le scelte fatte dal menu, ricordate alla prossima apertura.
+#[derive(Default, Serialize, Deserialize)]
+struct Settings {
+    #[serde(default)]
+    fps: Option<FpsMode>,
+}
+
+fn load_settings(dir: &Path) -> Settings {
+    std::fs::read_to_string(dir.join("settings.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Gli fps scelti l'ultima volta dal menu, se ci sono.
+pub fn load_fps(dir: &Path) -> Option<FpsMode> {
+    load_settings(dir).fps
+}
+
+pub fn save_fps(dir: &Path, fps: FpsMode) {
+    let mut s = load_settings(dir);
+    s.fps = Some(fps);
+    let path = dir.join("settings.json");
+    let r = serde_json::to_vec_pretty(&s)
+        .map_err(anyhow::Error::from)
+        .and_then(|data| write_private(&path, &data));
+    if let Err(e) = r {
+        tracing::warn!("impossibile salvare {}: {e:#}", path.display());
     }
 }
 

@@ -51,9 +51,11 @@ pub struct Args {
     #[arg(long)]
     size: Option<String>,
 
-    /// Immagini al secondo chieste a Konnekta (30 o 60).
-    #[arg(long, default_value_t = 60)]
-    fps: u32,
+    /// Immagini al secondo: dinamico (ogni immagine appena arriva), 24, 30
+    /// o 60. Si cambia anche dal menu o con V; senza questa opzione vale
+    /// l'ultima scelta fatta (all'inizio: dinamico).
+    #[arg(long, value_parser = ui::FpsMode::parse)]
+    fps: Option<ui::FpsMode>,
 
     /// Schermo su cui aprirsi (0 = il primo).
     #[arg(long, default_value_t = 0)]
@@ -127,6 +129,10 @@ pub fn run(args: Args) -> Result<()> {
     };
     let identity = store::load_or_create_identity(&data_dir)?;
     let trusted = store::Store::load(&data_dir);
+    let fps = args
+        .fps
+        .or_else(|| store::load_fps(&data_dir))
+        .unwrap_or_default();
     tracing::info!(device = %identity.device_id, dir = %data_dir.display(), "kerblam!");
 
     let sdl = sdl2::init().map_err(|e| anyhow!("SDL: {e}"))?;
@@ -151,7 +157,7 @@ pub fn run(args: Args) -> Result<()> {
     };
     // Gli encoder H.264 vogliono dimensioni pari.
     let (width, height) = (width & !1, height & !1);
-    tracing::info!(width, height, mode = ?args.mode, audio = ?args.audio, "schermo");
+    tracing::info!(width, height, mode = ?args.mode, audio = ?args.audio, fps = ?fps, "schermo");
 
     let shared = Arc::new(media::Shared::default());
     let (ui_tx, ui_rx) = std::sync::mpsc::channel();
@@ -173,7 +179,7 @@ pub fn run(args: Args) -> Result<()> {
             grant: !args.no_grant,
             width,
             height,
-            fps: if args.fps >= 50 { 60 } else { 30 },
+            fps: fps.request(),
         },
         trusted,
         ui_tx,
@@ -192,6 +198,8 @@ pub fn run(args: Args) -> Result<()> {
             windowed: args.windowed,
             name,
             display: args.display,
+            fps,
+            data_dir,
         },
     );
     runtime.shutdown_timeout(std::time::Duration::from_secs(1));

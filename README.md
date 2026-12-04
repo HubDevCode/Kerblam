@@ -168,14 +168,14 @@ Come si comporta:
 - Tiene attivo il Wi-Fi ad alte prestazioni e accetta gli annunci multicast, che molti telefoni
   altrimenti scartano.
 - Compare tra le app anche su **Android TV** (Google TV, box e chiavette Android).
-- Non ha opzioni da riga di comando: usa i valori predefiniti (`extend`, audio `system`, 60 fps,
-  nome `kerblam!`).
+- Non ha opzioni da riga di comando: usa i valori predefiniti (`extend`, audio `system`, fps
+  dinamici, nome `kerblam!`). Gli fps si cambiano dalla barra dei comandi e restano salvati.
 
 Comandi:
 
 | Azione | Cosa fa |
 |---|---|
-| Tocco sullo schermo, **OK** o **Menu** sul telecomando | apre la barra con **Modalità**, **Riprendi**, **Associa**, **Esci** |
+| Tocco sullo schermo, **OK** o **Menu** sul telecomando | apre la barra con **Modalità**, **Fps**, **Riprendi**, **Associa**, **Esci** |
 | Frecce | scelgono un pulsante della barra |
 | **OK** / Invio | conferma il pulsante scelto |
 | **Indietro** | chiude la barra; se la barra è chiusa esce dall'app |
@@ -204,6 +204,24 @@ Si cambia anche mentre si guarda, con **M** o con il pulsante **Modalità**.
 
 Formato: video H.264, audio PCM 16 bit 48 kHz stereo.
 
+### Immagini al secondo (fps)
+
+| `--fps` | Cosa fa |
+|---|---|
+| `dinamico` (predefinito) | Chiede 60 fps al computer e mostra ogni immagine appena arriva: se la rete o il computer rallentano, gli fps scendono da soli. |
+| `24` | Al massimo 24 immagini al secondo. Konnekta ne manda 30, kerblam! ne mostra 24. |
+| `30` | Al massimo 30 immagini al secondo. |
+| `60` | Al massimo 60 immagini al secondo, a ritmo regolare. |
+
+Si cambia anche mentre si guarda, con **V** o con il pulsante degli fps nella barra dei comandi
+(passa in ordine: dinamici, 24, 30, 60). La scelta resta salvata in `settings.json` e vale alla
+prossima apertura; `--fps` ha la precedenza. Passando fra 30 e 60 immagini chieste al computer
+(per esempio da 60 a dinamici a 24) il video riparte, e ci mette un attimo.
+
+In tutti i casi lo schermo si ridisegna solo quando arriva un'immagine nuova, a tempo con il
+monitor (vsync), e mostra sempre la più recente: le immagini non si accumulano e il ritardo resta
+basso.
+
 ---
 
 ## Opzioni da riga di comando
@@ -220,7 +238,7 @@ kerblam [OPZIONI]
 | `--connect <HOST[:PORTA]>` | — | Computer da chiamare direttamente, oltre alla scoperta automatica (per esempio un indirizzo Tailscale). Porta predefinita 17160. Ripetibile. |
 | `--no-discovery` | spento | Niente annunci UDP/mDNS e nessuna chiamata ai computer che si annunciano: solo `--connect` e i computer già associati. |
 | `--size <LxA>` | risoluzione dello schermo | Risoluzione chiesta a Konnekta, per esempio `1920x1080` (da 320x240 a 7680x4320; viene arrotondata a valori pari). |
-| `--fps <30\|60>` | `60` | Immagini al secondo chieste a Konnekta. |
+| `--fps <dinamico\|24\|30\|60>` | ultima scelta, all'inizio `dinamico` | Immagini al secondo, vedi [Immagini al secondo](#immagini-al-secondo-fps). |
 | `--display <N>` | `0` | Schermo su cui aprirsi, se ce n'è più di uno (0 = il primo). |
 | `--windowed` | spento | In finestra invece che a schermo intero. |
 | `--confirm` | spento | Per completare l'associazione serve anche **Invio** su kerblam! (o *Accetta* nella barra). |
@@ -252,6 +270,7 @@ Log dettagliati: `RUST_LOG=kerblam=debug kerblam`.
 | Tasto | Cosa fa |
 |---|---|
 | **M** | Cambia modalità (monitor in più ↔ duplica). |
+| **V** | Cambia gli fps: dinamici → 24 → 30 → 60. |
 | **R** | Riprende la condivisione fermata dal computer. |
 | **P** | Chiede di nuovo l'associazione. |
 | **Invio** / **Y** | Accetta l'associazione (con `--confirm`). |
@@ -272,6 +291,7 @@ kerblam! salva due file nella sua cartella dei dati:
 |---|---|
 | `identity.json` | L'identità di kerblam!: `deviceId` casuale, certificato autofirmato e chiave privata ECDSA P-256. Scritto con permessi `600` su Linux e macOS. |
 | `trusted.json` | I computer associati: nome, certificato fissato, ultimo indirizzo e porta, permessi chiesti. |
+| `settings.json` | Le scelte fatte dalla barra dei comandi (per ora gli fps). |
 
 | Sistema | Cartella predefinita |
 |---|---|
@@ -320,7 +340,7 @@ sudo ufw allow 5353/udp
 | **Manca qualcosa sul computer** | Sul computer manca un componente per catturare schermo o audio: il messaggio dice quale e come installarlo. kerblam! riprova da solo ogni 30 secondi. |
 | **Monitor virtuale non disponibile: duplico lo schermo** | Il computer non usa Hyprland o Sway: kerblam! è passato da solo a `mirror`. |
 | **Condivisione fermata** | La condivisione è stata fermata dal computer: premi **R** per riprenderla. |
-| Immagine a scatti | Prova `--fps 30` o una `--size` più piccola; preferisci la rete via cavo o il Wi-Fi a 5 GHz. |
+| Immagine a scatti | Prova 30 fps (tasto **V** o pulsante nella barra) o una `--size` più piccola; preferisci la rete via cavo o il Wi-Fi a 5 GHz. |
 | Audio in ritardo o a scatti | kerblam! scarta l'audio oltre 160 ms di ritardo: se senti salti, la rete perde pacchetti. Prova `--audio off` per verificare il video da solo. |
 | Nessuna scritta a schermo | Manca un carattere di sistema: installa `noto-fonts` o `ttf-dejavu` (Linux). |
 
@@ -466,7 +486,7 @@ WifiLock per la scoperta e lo streaming via Wi-Fi.
 │   ├── net.rs         # scoperta, connessioni, associazione, permessi, flussi
 │   ├── proto.rs       # pacchetti JSON di Konnekta e frame binari dei flussi
 │   ├── crypto.rs      # identità, certificati, TLS reciproco, codice di associazione
-│   ├── store.rs       # identity.json e trusted.json
+│   ├── store.rs       # identity.json, trusted.json e settings.json
 │   ├── media.rs       # decoder H.264 e buffer audio
 │   ├── ui.rs          # finestra SDL2, schermate, barra dei comandi, audio
 │   └── android.rs     # ingresso SDL_main, log su logcat, cartella dati (solo Android)
@@ -517,8 +537,8 @@ compilazione.
   `--fps 30` o una `--size` più piccola. Su Android la risoluzione è limitata a 1920x1080.
 - kerblam! mostra lo schermo ma **non manda input** al computer (niente mouse o tastiera remoti).
 - I programmi per Windows e macOS non sono firmati: al primo avvio il sistema chiede conferma.
-- Su Android non ci sono opzioni: nome, modalità e audio sono quelli predefiniti (la modalità si
-  cambia dalla barra dei comandi).
+- Su Android non ci sono opzioni: nome, modalità e audio sono quelli predefiniti (modalità e fps
+  si cambiano dalla barra dei comandi).
 
 ---
 

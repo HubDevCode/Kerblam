@@ -42,12 +42,84 @@ pub enum Command {
     RequestPair,
     ToggleMode,
     Resume,
+    Fps(FpsMode),
+}
+
+/// Quante immagini al secondo mostrare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum FpsMode {
+    /// Ogni immagine appena arriva, senza limite.
+    #[default]
+    #[serde(rename = "dinamico")]
+    Dynamic,
+    #[serde(rename = "24")]
+    F24,
+    #[serde(rename = "30")]
+    F30,
+    #[serde(rename = "60")]
+    F60,
+}
+
+impl FpsMode {
+    /// Per `--fps`: `dinamico` (o `auto`, `0`) oppure un numero.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_lowercase().as_str() {
+            "dinamico" | "dinamici" | "dynamic" | "auto" | "0" => Ok(Self::Dynamic),
+            n => match n.parse::<u32>() {
+                Ok(n) if n < 27 => Ok(Self::F24),
+                Ok(n) if n < 50 => Ok(Self::F30),
+                Ok(_) => Ok(Self::F60),
+                Err(_) => Err("valori ammessi: dinamico, 24, 30, 60".into()),
+            },
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Dynamic => Self::F24,
+            Self::F24 => Self::F30,
+            Self::F30 => Self::F60,
+            Self::F60 => Self::Dynamic,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dynamic => "Fps dinamici",
+            Self::F24 => "24 fps",
+            Self::F30 => "30 fps",
+            Self::F60 => "60 fps",
+        }
+    }
+
+    /// Immagini al secondo chieste a Konnekta, che ne manda 30 o 60: i 24
+    /// li ottiene kerblam! mostrandone meno.
+    pub fn request(self) -> u32 {
+        match self {
+            Self::F24 | Self::F30 => 30,
+            Self::Dynamic | Self::F60 => 60,
+        }
+    }
+
+    /// Tempo minimo fra due immagini mostrate (`None`: nessun limite).
+    fn interval(self) -> Option<Duration> {
+        let n = match self {
+            Self::Dynamic => return None,
+            Self::F24 => 24,
+            Self::F30 => 30,
+            Self::F60 => 60,
+        };
+        Some(Duration::from_secs(1) / n)
+    }
 }
 
 pub struct UiOptions {
     pub windowed: bool,
     pub name: String,
     pub display: i32,
+    pub fps: FpsMode,
+    /// Dove salvare la scelta degli fps.
+    pub data_dir: std::path::PathBuf,
 }
 
 const TOAST_TIME: Duration = Duration::from_secs(4);
@@ -57,6 +129,7 @@ const MENU_TIME: Duration = Duration::from_secs(6);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     Mode,
+    Fps,
     Resume,
     Pair,
     Quit,
@@ -65,9 +138,10 @@ enum Action {
 }
 
 impl Action {
-    fn label(self) -> &'static str {
+    fn label(self, fps: FpsMode) -> &'static str {
         match self {
             Action::Mode => "Modalità",
+            Action::Fps => fps.label(),
             Action::Resume => "Riprendi",
             Action::Pair => "Associa",
             Action::Quit => "Esci",
@@ -81,7 +155,13 @@ fn menu_actions(asking: bool) -> &'static [Action] {
     if asking {
         &[Action::Accept, Action::Reject]
     } else {
-        &[Action::Mode, Action::Resume, Action::Pair, Action::Quit]
+        &[
+            Action::Mode,
+            Action::Fps,
+            Action::Resume,
+            Action::Pair,
+            Action::Quit,
+        ]
     }
 }
 
@@ -126,6 +206,7 @@ struct State {
     pairing: Option<(String, String, bool)>,
     toast: Option<(String, Instant)>,
     menu: Option<Menu>,
+    fps: FpsMode,
 }
 
 impl State {
@@ -134,12 +215,28 @@ impl State {
     }
 }
 
+/// Passa all'opzione degli fps successiva, la salva e la manda alla rete.
+fn cycle_fps(state: &mut State, cmd: &UnboundedSender<Command>, opts: &UiOptions) {
+    state.fps = state.fps.next();
+    tracing::info!(fps = ?state.fps, "immagini al secondo");
+    crate::store::save_fps(&opts.data_dir, state.fps);
+    state.toast = Some((
+        format!("Immagini al secondo: {}", state.fps.label()),
+        Instant::now(),
+    ));
+    let _ = cmd.send(Command::Fps(state.fps));
+}
+
 /// Esegue un pulsante; `true` se si deve uscire.
-fn act(a: Action, cmd: &UnboundedSender<Command>) -> bool {
+fn act(a: Action, state: &mut State, cmd: &UnboundedSender<Command>, opts: &UiOptions) -> bool {
     let c = match a {
         Action::Quit => {
             tracing::info!("uscita dalla barra dei comandi");
             return true;
+        }
+        Action::Fps => {
+            cycle_fps(state, cmd, opts);
+            return false;
         }
         Action::Mode => Command::ToggleMode,
         Action::Resume => Command::Resume,
@@ -204,6 +301,7 @@ pub fn run(
     let mut state = State {
         title: "kerblam!".into(),
         detail: "Avvio…".into(),
+        fps: opts.fps,
         ..Default::default()
     };
     let mut video_tex: Option<(Texture, usize, usize)> = None;
@@ -211,6 +309,8 @@ pub fn run(
     let mut dirty = true;
     let mut last_size = (0, 0);
     let mut was_live = false;
+    // Quando si può mostrare la prossima immagine (fps a limite fisso).
+    let mut next_show = Instant::now();
 
     'main: loop {
         for ev in pump.poll_iter() {
@@ -245,7 +345,7 @@ pub fn run(
                         );
                         state.menu = None;
                         if let Some(i) = hit
-                            && act(actions[i], &cmd)
+                            && act(actions[i], &mut state, &cmd, &opts)
                         {
                             break 'main;
                         }
@@ -286,7 +386,7 @@ pub fn run(
                         Keycode::Return | Keycode::KpEnter | Keycode::Select => {
                             let a = actions[m.sel];
                             state.menu = None;
-                            if act(a, &cmd) {
+                            if act(a, &mut state, &cmd, &opts) {
                                 break 'main;
                             }
                         }
@@ -348,6 +448,10 @@ pub fn run(
                         Keycode::M => {
                             let _ = cmd.send(Command::ToggleMode);
                         }
+                        Keycode::V => {
+                            cycle_fps(&mut state, &cmd, &opts);
+                            dirty = true;
+                        }
                         Keycode::R => {
                             let _ = cmd.send(Command::Resume);
                         }
@@ -391,8 +495,30 @@ pub fn run(
             dirty = true;
         }
 
-        // Nuova immagine?
-        if let Some(f) = shared.frame.lock().unwrap().take() {
+        // Nuova immagine? Con un limite fisso si aspetta il suo turno: intanto
+        // il decoder la sostituisce con quelle più nuove, si mostra l'ultima.
+        let now = Instant::now();
+        let turn = match state.fps.interval() {
+            None => true,
+            // Un po' di margine: il vsync non batte mai preciso al millisecondo.
+            Some(_) => now + Duration::from_millis(3) >= next_show,
+        };
+        let new_frame = if turn {
+            shared.frame.lock().unwrap().take()
+        } else {
+            None
+        };
+        if let Some(gap) = state.fps.interval()
+            && new_frame.is_some()
+        {
+            next_show += gap;
+            // Rimasti indietro (pausa, scatto della rete): si riparte da ora.
+            if next_show + gap < now {
+                next_show = now + gap;
+            }
+        }
+        let fresh = new_frame.is_some();
+        if let Some(f) = new_frame {
             let recreate =
                 !matches!(&video_tex, Some((_, w, h)) if *w == f.width && *h == f.height);
             if recreate {
@@ -415,6 +541,11 @@ pub fn run(
             last_size = (ww, wh);
             dirty = true;
         }
+        if !dirty && !fresh {
+            // Niente di nuovo da mostrare: si aspetta un po' senza ridisegnare.
+            std::thread::sleep(Duration::from_millis(if live { 2 } else { 15 }));
+            continue;
+        }
         if dirty {
             dirty = false;
             let show_screen = !live || state.pairing.is_some();
@@ -424,7 +555,13 @@ pub fn run(
                     draw_screen(&mut p, &mut text, &state, &opts.name);
                 }
                 if let Some(m) = &state.menu {
-                    draw_menu(&mut p, &mut text, menu_actions(state.asking()), m.sel);
+                    draw_menu(
+                        &mut p,
+                        &mut text,
+                        menu_actions(state.asking()),
+                        m.sel,
+                        state.fps,
+                    );
                 }
                 if let Some((t, _)) = &state.toast {
                     draw_toast(&mut p, &mut text, t);
@@ -453,10 +590,6 @@ pub fn run(
             let _ = canvas.copy(o, None, None);
         }
         canvas.present();
-        if !live {
-            // Niente video: non serve ridisegnare a ogni vsync.
-            std::thread::sleep(Duration::from_millis(15));
-        }
     }
     drop(device);
     Ok(())
@@ -524,7 +657,7 @@ fn draw_screen(p: &mut Painter, t: &mut TextRenderer, s: &State, name: &str) {
     let hint = if cfg!(target_os = "android") {
         "Tocca lo schermo o premi OK sul telecomando per i comandi"
     } else {
-        "M modalità   R riprendi   P associa   F schermo intero   Q esci   clic: comandi"
+        "M modalità   V fps   R riprendi   P associa   F schermo intero   Q esci   clic: comandi"
     };
     t.draw_centered(
         p,
@@ -536,7 +669,7 @@ fn draw_screen(p: &mut Painter, t: &mut TextRenderer, s: &State, name: &str) {
     );
 }
 
-fn draw_menu(p: &mut Painter, t: &mut TextRenderer, actions: &[Action], sel: usize) {
+fn draw_menu(p: &mut Painter, t: &mut TextRenderer, actions: &[Action], sel: usize, fps: FpsMode) {
     let rects = menu_rects(p.w as u32, p.h as u32, actions.len());
     for (i, (&a, &(x, y, w, h))) in actions.iter().zip(&rects).enumerate() {
         let on = i == sel.min(actions.len() - 1);
@@ -546,12 +679,18 @@ fn draw_menu(p: &mut Painter, t: &mut TextRenderer, actions: &[Action], sel: usi
             ([20, 22, 30, 230], FG)
         };
         p.fill(x as usize, y as usize, w as usize, h as usize, bg);
-        let px = h * 0.38;
-        let tw = t.width(Face::Sans, a.label(), px);
+        let label = a.label(fps);
+        // Il testo si rimpicciolisce se non sta nel pulsante (schermi stretti).
+        let mut px = h * 0.38;
+        let mut tw = t.width(Face::Sans, label, px);
+        if tw > w * 0.9 {
+            px *= w * 0.9 / tw;
+            tw = t.width(Face::Sans, label, px);
+        }
         t.draw(
             p,
             Face::Sans,
-            a.label(),
+            label,
             px,
             x + (w - tw) / 2.0,
             y + (h - px * 1.2) / 2.0,
@@ -799,5 +938,28 @@ mod tests {
         assert_eq!(r.height(), 1080);
         assert_eq!(r.y(), 0);
         assert!(r.x() > 0);
+    }
+
+    #[test]
+    fn fps_mode() {
+        assert_eq!(FpsMode::parse("dinamico"), Ok(FpsMode::Dynamic));
+        assert_eq!(FpsMode::parse("24"), Ok(FpsMode::F24));
+        assert_eq!(FpsMode::parse("30"), Ok(FpsMode::F30));
+        assert_eq!(FpsMode::parse("60"), Ok(FpsMode::F60));
+        assert!(FpsMode::parse("veloce").is_err());
+        // Il pulsante fa il giro completo.
+        let mut f = FpsMode::Dynamic;
+        for _ in 0..4 {
+            f = f.next();
+        }
+        assert_eq!(f, FpsMode::Dynamic);
+        // Konnekta manda solo 30 o 60.
+        assert_eq!(FpsMode::F24.request(), 30);
+        assert_eq!(FpsMode::Dynamic.request(), 60);
+        assert_eq!(serde_json::to_string(&FpsMode::F24).unwrap(), "\"24\"");
+        assert_eq!(
+            serde_json::from_str::<FpsMode>("\"dinamico\"").unwrap(),
+            FpsMode::Dynamic
+        );
     }
 }

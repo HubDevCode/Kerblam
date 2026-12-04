@@ -20,7 +20,7 @@ use rustls_pki_types::ServerName;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -126,6 +126,8 @@ pub struct Net {
     next_link: AtomicU64,
     tcp_port: AtomicU16,
     mode: Mutex<VideoMode>,
+    /// Immagini al secondo chieste a Konnekta (30 o 60), cambiano dal menu.
+    fps: AtomicU32,
     dialing: Mutex<HashMap<String, Instant>>,
 }
 
@@ -139,6 +141,7 @@ impl Net {
         video_tx: mpsc::Sender<VideoMsg>,
     ) -> Arc<Self> {
         let mode = opts.video;
+        let fps = opts.fps;
         Arc::new(Self {
             local,
             opts,
@@ -151,6 +154,7 @@ impl Net {
             next_link: AtomicU64::new(1),
             tcp_port: AtomicU16::new(0),
             mode: Mutex::new(mode),
+            fps: AtomicU32::new(fps),
             dialing: Mutex::default(),
         })
     }
@@ -244,6 +248,14 @@ impl Net {
                     let label = m.label();
                     drop(m);
                     self.toast(format!("Modalità: {label}"));
+                    LinkCmd::Restart
+                }
+                // Il flusso riparte solo se cambia ciò che si chiede a
+                // Konnekta (30 o 60); il resto lo limita lo schermo.
+                Command::Fps(f) => {
+                    if self.fps.swap(f.request(), Ordering::Relaxed) == f.request() {
+                        continue;
+                    }
                     LinkCmd::Restart
                 }
             };
@@ -1186,7 +1198,7 @@ impl Link {
                 codec: "h264".into(),
                 width: o.width,
                 height: o.height,
-                fps: o.fps,
+                fps: self.net.fps.load(Ordering::Relaxed),
                 ..Default::default()
             },
             Kind::Audio => StreamParams {
