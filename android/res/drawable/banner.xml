@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Banner per Android TV (320x180). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp" android:height="180dp"
+    android:viewportWidth="320" android:viewportHeight="180">
+    <path android:fillColor="#0A0C12" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#FFC440"
+        android:pathData="M110,40h100a6,6 0 0 1 6,6v70a6,6 0 0 1 -6,6h-100a6,6 0 0 1 -6,-6v-70a6,6 0 0 1 6,-6z" />
+    <path android:fillColor="#0A0C12"
+        android:pathData="M153,52h14l-3,40h-8z M160,98a7,7 0 1 1 0,14a7,7 0 1 1 0,-14z" />
+    <path android:fillColor="#FFC440" android:pathData="M135,130h50v8h-50z" />
+</vector>

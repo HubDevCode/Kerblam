@@ -51,6 +51,58 @@ pub struct UiOptions {
 }
 
 const TOAST_TIME: Duration = Duration::from_secs(4);
+const MENU_TIME: Duration = Duration::from_secs(6);
+
+/// I pulsanti della barra dei comandi (tocco, clic o telecomando).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Mode,
+    Resume,
+    Pair,
+    Quit,
+    Accept,
+    Reject,
+}
+
+impl Action {
+    fn label(self) -> &'static str {
+        match self {
+            Action::Mode => "Modalità",
+            Action::Resume => "Riprendi",
+            Action::Pair => "Associa",
+            Action::Quit => "Esci",
+            Action::Accept => "Accetta",
+            Action::Reject => "Rifiuta",
+        }
+    }
+}
+
+fn menu_actions(asking: bool) -> &'static [Action] {
+    if asking {
+        &[Action::Accept, Action::Reject]
+    } else {
+        &[Action::Mode, Action::Resume, Action::Pair, Action::Quit]
+    }
+}
+
+/// Rettangoli `(x, y, w, h)` degli `n` pulsanti su uno schermo `ww`x`wh`.
+fn menu_rects(ww: u32, wh: u32, n: usize) -> Vec<(f32, f32, f32, f32)> {
+    let (w, h) = (ww as f32, wh as f32);
+    let unit = h.min(w * 9.0 / 16.0);
+    let (bh, gap) = (unit * 0.11, unit * 0.025);
+    let gaps = gap * (n.max(1) - 1) as f32;
+    let bw = ((w * 0.92 - gaps) / n.max(1) as f32).min(unit * 0.42);
+    let x0 = (w - (bw * n as f32 + gaps)) / 2.0;
+    let y = h - unit * 0.30 - bh;
+    (0..n)
+        .map(|i| (x0 + i as f32 * (bw + gap), y, bw, bh))
+        .collect()
+}
+
+struct Menu {
+    sel: usize,
+    since: Instant,
+}
 
 struct Player {
     shared: Arc<Shared>,
@@ -73,6 +125,30 @@ struct State {
     detail: String,
     pairing: Option<(String, String, bool)>,
     toast: Option<(String, Instant)>,
+    menu: Option<Menu>,
+}
+
+impl State {
+    fn asking(&self) -> bool {
+        self.pairing.as_ref().is_some_and(|p| p.2)
+    }
+}
+
+/// Esegue un pulsante; `true` se si deve uscire.
+fn act(a: Action, cmd: &UnboundedSender<Command>) -> bool {
+    let c = match a {
+        Action::Quit => {
+            tracing::info!("uscita dalla barra dei comandi");
+            return true;
+        }
+        Action::Mode => Command::ToggleMode,
+        Action::Resume => Command::Resume,
+        Action::Pair => Command::RequestPair,
+        Action::Accept => Command::AcceptPair,
+        Action::Reject => Command::RejectPair,
+    };
+    let _ = cmd.send(c);
+    false
 }
 
 pub fn run(
@@ -85,6 +161,8 @@ pub fn run(
 ) -> Result<()> {
     sdl2::hint::set("SDL_RENDER_SCALE_QUALITY", "1");
     sdl2::hint::set("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0");
+    // Android: il tasto Indietro arriva come AC_BACK invece di chiudere l'app.
+    sdl2::hint::set("SDL_ANDROID_TRAP_BACK_BUTTON", "1");
     let bounds = video
         .display_bounds(opts.display)
         .map_err(|e| anyhow!("display: {e}"))?;
@@ -145,11 +223,97 @@ pub fn run(
                     win_event: WindowEvent::SizeChanged(..) | WindowEvent::Exposed,
                     ..
                 } => dirty = true,
+                // Android può perdere il contesto GL (app in secondo piano):
+                // le texture vanno rifatte.
+                Event::RenderTargetsReset { .. } | Event::RenderDeviceReset { .. } => {
+                    video_tex = None;
+                    overlay = None;
+                    dirty = true;
+                }
+                // Clic o tocco (su Android i tocchi arrivano anche come clic).
+                Event::MouseButtonDown { x, y, .. } => {
+                    let (ow, oh) = canvas.output_size().unwrap_or((1, 1));
+                    let (sw, sh) = canvas.window().size();
+                    let (x, y) = (
+                        x as f32 * ow as f32 / sw.max(1) as f32,
+                        y as f32 * oh as f32 / sh.max(1) as f32,
+                    );
+                    if state.menu.is_some() {
+                        let actions = menu_actions(state.asking());
+                        let hit = menu_rects(ow, oh, actions.len()).iter().position(
+                            |&(bx, by, bw, bh)| x >= bx && x < bx + bw && y >= by && y < by + bh,
+                        );
+                        state.menu = None;
+                        if let Some(i) = hit
+                            && act(actions[i], &cmd)
+                        {
+                            break 'main;
+                        }
+                    } else {
+                        state.menu = Some(Menu {
+                            sel: 0,
+                            since: Instant::now(),
+                        });
+                    }
+                    dirty = true;
+                }
+                // Barra dei comandi aperta: frecce, Invio/OK, Indietro.
+                Event::KeyDown {
+                    keycode: Some(k), ..
+                } if state.menu.is_some()
+                    && matches!(
+                        k,
+                        Keycode::Left
+                            | Keycode::Right
+                            | Keycode::Up
+                            | Keycode::Down
+                            | Keycode::Return
+                            | Keycode::KpEnter
+                            | Keycode::Select
+                            | Keycode::Escape
+                            | Keycode::AcBack
+                            | Keycode::Menu
+                    ) =>
+                {
+                    let actions = menu_actions(state.asking());
+                    let n = actions.len();
+                    let m = state.menu.as_mut().unwrap();
+                    m.since = Instant::now();
+                    m.sel = m.sel.min(n - 1);
+                    match k {
+                        Keycode::Left | Keycode::Up => m.sel = (m.sel + n - 1) % n,
+                        Keycode::Right | Keycode::Down => m.sel = (m.sel + 1) % n,
+                        Keycode::Return | Keycode::KpEnter | Keycode::Select => {
+                            let a = actions[m.sel];
+                            state.menu = None;
+                            if act(a, &cmd) {
+                                break 'main;
+                            }
+                        }
+                        _ => state.menu = None,
+                    }
+                    dirty = true;
+                }
                 Event::KeyDown {
                     keycode: Some(k), ..
                 } => {
-                    let asking = state.pairing.as_ref().is_some_and(|p| p.2);
+                    let asking = state.asking();
                     match k {
+                        // Telecomando: OK o Menu apre la barra dei comandi.
+                        Keycode::Select | Keycode::Menu => {
+                            state.menu = Some(Menu {
+                                sel: 0,
+                                since: Instant::now(),
+                            });
+                            dirty = true;
+                        }
+                        Keycode::AcBack if asking => {
+                            let _ = cmd.send(Command::RejectPair);
+                        }
+                        Keycode::AcBack => {
+                            tracing::info!("uscita con Indietro");
+                            break 'main;
+                        }
                         Keycode::Q => {
                             tracing::info!("uscita con Q");
                             break 'main;
@@ -206,6 +370,14 @@ pub fn run(
             dirty = true;
         }
         if state
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.since.elapsed() > MENU_TIME)
+        {
+            state.menu = None;
+            dirty = true;
+        }
+        if state
             .toast
             .as_ref()
             .is_some_and(|(_, t)| t.elapsed() > TOAST_TIME)
@@ -246,10 +418,13 @@ pub fn run(
         if dirty {
             dirty = false;
             let show_screen = !live || state.pairing.is_some();
-            overlay = if show_screen || state.toast.is_some() {
+            overlay = if show_screen || state.toast.is_some() || state.menu.is_some() {
                 let mut p = Painter::new(ww as usize, wh as usize);
                 if show_screen {
                     draw_screen(&mut p, &mut text, &state, &opts.name);
+                }
+                if let Some(m) = &state.menu {
+                    draw_menu(&mut p, &mut text, menu_actions(state.asking()), m.sel);
                 }
                 if let Some((t, _)) = &state.toast {
                     draw_toast(&mut p, &mut text, t);
@@ -346,14 +521,43 @@ fn draw_screen(p: &mut Painter, t: &mut TextRenderer, s: &State, name: &str) {
             y += t.draw_centered(p, Face::Sans, l, unit / 30.0, y, DIM) * 1.4;
         }
     }
+    let hint = if cfg!(target_os = "android") {
+        "Tocca lo schermo o premi OK sul telecomando per i comandi"
+    } else {
+        "M modalità   R riprendi   P associa   F schermo intero   Q esci   clic: comandi"
+    };
     t.draw_centered(
         p,
         Face::Sans,
-        "M modalità   R riprendi   P associa   F schermo intero   Q esci",
+        hint,
         unit / 48.0,
         h - unit * 0.07,
         [90, 96, 112, 255],
     );
+}
+
+fn draw_menu(p: &mut Painter, t: &mut TextRenderer, actions: &[Action], sel: usize) {
+    let rects = menu_rects(p.w as u32, p.h as u32, actions.len());
+    for (i, (&a, &(x, y, w, h))) in actions.iter().zip(&rects).enumerate() {
+        let on = i == sel.min(actions.len() - 1);
+        let (bg, fg) = if on {
+            (ACCENT, BG)
+        } else {
+            ([20, 22, 30, 230], FG)
+        };
+        p.fill(x as usize, y as usize, w as usize, h as usize, bg);
+        let px = h * 0.38;
+        let tw = t.width(Face::Sans, a.label(), px);
+        t.draw(
+            p,
+            Face::Sans,
+            a.label(),
+            px,
+            x + (w - tw) / 2.0,
+            y + (h - px * 1.2) / 2.0,
+            fg,
+        );
+    }
 }
 
 fn draw_toast(p: &mut Painter, t: &mut TextRenderer, text: &str) {
@@ -468,6 +672,9 @@ impl TextRenderer {
                 "/usr/share/fonts/noto/NotoSans-Bold.ttf",
                 "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/system/fonts/Roboto-Bold.ttf",
+                "/system/fonts/Roboto-Regular.ttf",
+                "/system/fonts/NotoSans-Regular.ttf",
                 "C:\\Windows\\Fonts\\segoeuib.ttf",
                 "C:\\Windows\\Fonts\\arialbd.ttf",
                 "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
@@ -479,6 +686,7 @@ impl TextRenderer {
             &[
                 "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+                "/system/fonts/DroidSansMono.ttf",
                 "C:\\Windows\\Fonts\\consolab.ttf",
                 "C:\\Windows\\Fonts\\courbd.ttf",
                 "/System/Library/Fonts/Supplemental/Courier New Bold.ttf",

@@ -1,9 +1,13 @@
 [package]
 name = "kerblam"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "Schermo a schermo intero per Konnekta: si presenta come dispositivo e riceve schermo e audio del computer"
 rust-version = "1.88"
+
+[lib]
+name = "kerblam"
+path = "src/lib.rs"
 
 [[bin]]
 name = "kerblam"
@@ -34,6 +38,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 x509-parser = "0.16"
+
+# Su Android SDL2 si compila dai sorgenti (libSDL2.so va nell'APK).
+[target.'cfg(target_os = "android")'.dependencies]
+sdl2 = { version = "0.38", features = ["bundled"] }
 
 [features]
 # SDL2 compilato dai sorgenti e collegato staticamente (release per Windows e macOS).
