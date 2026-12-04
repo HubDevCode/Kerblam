@@ -7,8 +7,9 @@ come un dispositivo Konnekta (tipo `tv`) e mostra **a schermo intero** lo scherm
 ## Download
 
 Le versioni compilate sono nelle [release](https://github.com/HubDevCode/Kerblam/releases):
-Linux (x86_64, aarch64), Windows (x86_64) e macOS (Apple Silicon, Intel). Su Linux serve SDL2
-installato (`libsdl2` / `sdl2-compat`); su Windows e macOS SDL2 è già incluso.
+Linux (x86_64, aarch64), Windows (x86_64), macOS (Apple Silicon, Intel) e **Android** (APK per
+telefoni, tablet e Android TV). Su Linux serve SDL2 installato (`libsdl2` / `sdl2-compat`); su
+Windows, macOS e Android SDL2 è già incluso.
 
 Una nuova release si pubblica con un tag: `git tag v1.0.1 && git push origin v1.0.1`.
 
@@ -30,6 +31,29 @@ cargo build --release
    schermo e l'audio.
 
 Il computer associato si ricollega da solo ai riavvii successivi.
+
+## Android
+
+Installa `kerblam-…-android.apk` (Android 7 o più recente; arm64, armv7 e x86_64), aprilo con il
+telefono o la TV sulla stessa rete Wi-Fi del computer: il resto è come sopra. L'app resta in
+orizzontale, tiene lo schermo acceso e non ha opzioni da riga di comando: chiede a Konnekta la
+risoluzione dello schermo, al massimo 1920x1080.
+
+Comandi: **tocca lo schermo** (o premi **OK** / **Menu** sul telecomando) per la barra con
+Modalità, Riprendi, Associa ed Esci; frecce per scegliere, OK per confermare. **Indietro** chiude
+l'app (o rifiuta l'associazione, se ne è in corso una con conferma). Log con
+`adb logcat -s kerblam`.
+
+Per costruire l'APK da sé (senza Gradle): Android SDK con `platforms;android-34`, NDK r26 (con la
+r28 SDL 2.26 non compila), `cargo install cargo-ndk`, JDK 17, poi
+
+```sh
+ANDROID_HOME=~/Android/Sdk ANDROID_NDK_HOME=~/Android/Sdk/ndk/26.1.10909125 android/build.sh
+```
+
+Firma con `KERBLAM_KEYSTORE`, `KERBLAM_KEYSTORE_PASS` e `KERBLAM_KEY_ALIAS` (default `kerblam`),
+altrimenti con la chiave di debug di Android. Nelle release la chiave arriva dai secret
+`ANDROID_KEYSTORE_BASE64` e `ANDROID_KEYSTORE_PASSWORD`.
 
 ## Modalità
 
@@ -59,6 +83,7 @@ completare l'associazione), `--no-grant` (i permessi si concedono a mano in Konn
 | Invio / N | accetta / rifiuta l'associazione (con `--confirm`) |
 | F, F11 | schermo intero sì/no |
 | Q, Esc | esci |
+| clic | barra dei comandi |
 
 ## Come funziona
 
