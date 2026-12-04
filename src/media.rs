@@ -45,8 +45,10 @@ impl Shared {
         let keep = SAMPLE_RATE as usize * CHANNELS as usize * KEEP_AUDIO_MS / 1000;
         let mut q = self.audio.lock().unwrap();
         q.extend(
-            pcm.chunks_exact(2)
-                .map(|b| i16::from_le_bytes([b[0], b[1]])),
+            pcm.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| i16::from_le_bytes(*b)),
         );
         if q.len() > max {
             let mut drop = q.len() - keep;
@@ -105,12 +107,14 @@ pub fn start_decoder(shared: Arc<Shared>) -> mpsc::Sender<VideoMsg> {
                             Ok(Some(yuv)) => {
                                 let (w, h) = yuv.dimensions();
                                 let (ys, us, vs) = yuv.strides();
+                                let plane = |p: &[u8], len: usize| p[..len.min(p.len())].to_vec();
+                                let ch = h.div_ceil(2);
                                 let f = YuvFrame {
                                     width: w,
                                     height: h,
-                                    y: yuv.y()[..ys * h].to_vec(),
-                                    u: yuv.u()[..us * h.div_ceil(2)].to_vec(),
-                                    v: yuv.v()[..vs * h.div_ceil(2)].to_vec(),
+                                    y: plane(yuv.y(), ys * h),
+                                    u: plane(yuv.u(), us * ch),
+                                    v: plane(yuv.v(), vs * ch),
                                     y_stride: ys,
                                     uv_stride: us.min(vs),
                                 };

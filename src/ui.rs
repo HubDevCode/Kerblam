@@ -20,7 +20,10 @@ use tokio::sync::mpsc::UnboundedSender;
 /// Dalla rete all'interfaccia.
 #[derive(Debug, Clone)]
 pub enum UiMsg {
-    Status { title: String, detail: String },
+    Status {
+        title: String,
+        detail: String,
+    },
     /// Codice da mostrare; `ask`: serve Invio per accettare.
     Pairing {
         device: String,
@@ -101,11 +104,7 @@ pub fn run(
         wb.fullscreen_desktop();
     }
     let window = wb.build()?;
-    let mut canvas = window
-        .into_canvas()
-        .accelerated()
-        .present_vsync()
-        .build()?;
+    let mut canvas = window.into_canvas().accelerated().present_vsync().build()?;
     let tc = canvas.texture_creator();
     sdl.mouse().show_cursor(opts.windowed);
 
@@ -138,7 +137,10 @@ pub fn run(
     'main: loop {
         for ev in pump.poll_iter() {
             match ev {
-                Event::Quit { .. } => break 'main,
+                Event::Quit { .. } => {
+                    tracing::info!("finestra chiusa");
+                    break 'main;
+                }
                 Event::Window {
                     win_event: WindowEvent::SizeChanged(..) | WindowEvent::Exposed,
                     ..
@@ -148,11 +150,17 @@ pub fn run(
                 } => {
                     let asking = state.pairing.as_ref().is_some_and(|p| p.2);
                     match k {
-                        Keycode::Q => break 'main,
+                        Keycode::Q => {
+                            tracing::info!("uscita con Q");
+                            break 'main;
+                        }
                         Keycode::Escape if asking => {
                             let _ = cmd.send(Command::RejectPair);
                         }
-                        Keycode::Escape => break 'main,
+                        Keycode::Escape => {
+                            tracing::info!("uscita con Esc");
+                            break 'main;
+                        }
                         Keycode::F | Keycode::F11 => {
                             let w = canvas.window_mut();
                             let fs = if w.fullscreen_state() == FullscreenType::Off {
@@ -213,7 +221,8 @@ pub fn run(
 
         // Nuova immagine?
         if let Some(f) = shared.frame.lock().unwrap().take() {
-            let recreate = !matches!(&video_tex, Some((_, w, h)) if *w == f.width && *h == f.height);
+            let recreate =
+                !matches!(&video_tex, Some((_, w, h)) if *w == f.width && *h == f.height);
             if recreate {
                 video_tex = tc
                     .create_texture_streaming(
@@ -244,6 +253,9 @@ pub fn run(
                 }
                 if let Some((t, _)) = &state.toast {
                     draw_toast(&mut p, &mut text, t);
+                }
+                if let Some(path) = std::env::var_os("KERBLAM_DUMP_OVERLAY") {
+                    p.save_ppm(std::path::Path::new(&path));
                 }
                 tc.create_texture_streaming(PixelFormatEnum::RGBA32, ww, wh)
                     .ok()
@@ -394,6 +406,18 @@ impl Painter {
         d[3] = (oa * 255.0) as u8;
     }
 
+    /// Debug: la schermata su sfondo nero, in PPM.
+    fn save_ppm(&self, path: &std::path::Path) {
+        let mut out = format!("P6\n{} {}\n255\n", self.w, self.h).into_bytes();
+        for px in self.buf.as_chunks::<4>().0 {
+            let a = px[3] as u32;
+            out.extend(px[..3].iter().map(|&c| (c as u32 * a / 255) as u8));
+        }
+        if let Err(e) = std::fs::write(path, out) {
+            tracing::warn!("salvataggio della schermata: {e}");
+        }
+    }
+
     fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, c: [u8; 4]) {
         for yy in y..(y + h).min(self.h) {
             for xx in x..(x + w).min(self.w) {
@@ -487,7 +511,17 @@ impl TextRenderer {
 
     /// Disegna `s` con l'angolo in alto a sinistra in (x, y); restituisce
     /// l'altezza della riga.
-    fn draw(&mut self, p: &mut Painter, f: Face, s: &str, px: f32, x: f32, y: f32, c: [u8; 4]) -> f32 {
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &mut self,
+        p: &mut Painter,
+        f: Face,
+        s: &str,
+        px: f32,
+        x: f32,
+        y: f32,
+        c: [u8; 4],
+    ) -> f32 {
         let Some(lm) = self.font(f).and_then(|fo| fo.horizontal_line_metrics(px)) else {
             return px;
         };
@@ -516,7 +550,15 @@ impl TextRenderer {
         lm.new_line_size
     }
 
-    fn draw_centered(&mut self, p: &mut Painter, f: Face, s: &str, px: f32, y: f32, c: [u8; 4]) -> f32 {
+    fn draw_centered(
+        &mut self,
+        p: &mut Painter,
+        f: Face,
+        s: &str,
+        px: f32,
+        y: f32,
+        c: [u8; 4],
+    ) -> f32 {
         // Riduce le righe troppo lunghe per lo schermo.
         let mut px = px;
         let max = p.w as f32 * 0.92;

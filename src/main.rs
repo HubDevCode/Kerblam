@@ -40,6 +40,11 @@ struct Args {
     #[arg(long)]
     connect: Vec<String>,
 
+    /// Non annunciarsi (UDP e mDNS) e non chiamare i computer che si
+    /// annunciano: solo `--connect` e i computer già associati.
+    #[arg(long)]
+    no_discovery: bool,
+
     /// Risoluzione chiesta a Konnekta, LxA (default: quella dello schermo).
     #[arg(long)]
     size: Option<String>,
@@ -135,6 +140,7 @@ fn main() -> Result<()> {
             video: args.mode,
             audio: args.audio,
             connect: args.connect,
+            discovery: !args.no_discovery,
             confirm: args.confirm,
             grant: !args.no_grant,
             width,

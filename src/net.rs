@@ -87,6 +87,8 @@ pub struct Options {
     pub video: VideoMode,
     pub audio: AudioMode,
     pub connect: Vec<String>,
+    /// Annunci UDP e mDNS (e chiamate ai computer che si annunciano).
+    pub discovery: bool,
     pub confirm: bool,
     pub grant: bool,
     pub width: u32,
@@ -186,9 +188,8 @@ impl Net {
             .values()
             .map(|d| d.name.clone())
             .collect();
-        let mut detail = String::from(
-            "Apri Konnekta sul computer: kerblam! compare da solo tra i dispositivi.",
-        );
+        let mut detail =
+            String::from("Apri Konnekta sul computer: kerblam! compare da solo tra i dispositivi.");
         if !paired.is_empty() {
             detail.push_str(&format!("\nAssociato a: {}", paired.join(", ")));
         }
@@ -214,13 +215,17 @@ impl Net {
         self.idle_status();
 
         tokio::spawn(self.clone().accept_loop(listener));
-        tokio::spawn(self.clone().udp_loop());
-        let _mdns = match self.clone().start_mdns() {
-            Ok(m) => Some(m),
-            Err(e) => {
-                tracing::warn!("mDNS non disponibile: {e:#}");
-                None
+        let _mdns = if self.opts.discovery {
+            tokio::spawn(self.clone().udp_loop());
+            match self.clone().start_mdns() {
+                Ok(m) => Some(m),
+                Err(e) => {
+                    tracing::warn!("mDNS non disponibile: {e:#}");
+                    None
+                }
             }
+        } else {
+            None
         };
         tokio::spawn(self.clone().redial_loop());
 
@@ -316,6 +321,10 @@ impl Net {
     }
 
     fn spawn_dial(self: &Arc<Self>, addr: SocketAddr, expected: Option<String>) {
+        // Lo stesso indirizzo può arrivare da più parti (associato, --connect).
+        if !self.should_dial(&format!("addr:{addr}")) {
+            return;
+        }
         let this = self.clone();
         tokio::spawn(async move {
             if let Err(e) = this.dial(addr, expected).await {
@@ -412,7 +421,8 @@ impl Net {
                     let get = |k: &str| info.get_property_val_str(k).map(str::to_owned);
                     let Some(id) = get("id") else { continue };
                     let ty = get("type").unwrap_or_default();
-                    if !proto::is_valid_device_id(&id) || !matches!(ty.as_str(), "desktop" | "laptop")
+                    if !proto::is_valid_device_id(&id)
+                        || !matches!(ty.as_str(), "desktop" | "laptop")
                     {
                         continue;
                     }
@@ -679,11 +689,20 @@ impl Net {
 enum Pair {
     NotPaired,
     /// Abbiamo chiesto noi; Konnekta deve accettare.
-    RequestedByUs { ts: u64, since: Instant },
+    RequestedByUs {
+        ts: u64,
+        since: Instant,
+    },
     /// Konnekta ha accettato; aspettiamo la conferma locale (`--confirm`).
-    Confirm { ts: u64, since: Instant },
+    Confirm {
+        ts: u64,
+        since: Instant,
+    },
     /// Ha chiesto Konnekta; aspettiamo la conferma locale (`--confirm`).
-    RequestedByPeer { ts: u64, since: Instant },
+    RequestedByPeer {
+        ts: u64,
+        since: Instant,
+    },
     Paired,
 }
 
@@ -773,8 +792,13 @@ impl Retry {
 }
 
 enum LinkEvent {
-    Live { session: String },
-    Ended { session: String, error: Option<String> },
+    Live {
+        session: String,
+    },
+    Ended {
+        session: String,
+        error: Option<String>,
+    },
 }
 
 struct Link {
@@ -944,6 +968,20 @@ impl Link {
             }
         } else {
             match self.pair {
+                Pair::RequestedByUs { since, .. }
+                    if since.elapsed() < Duration::from_secs(2)
+                        || since.elapsed() > PAIR_TIMEOUT - Duration::from_secs(3) =>
+                {
+                    // Troppo presto per essere una persona: Konnekta limita le
+                    // richieste ravvicinate (30 s dopo una scaduta o interrotta).
+                    self.pair = Pair::NotPaired;
+                    self.net.ui(UiMsg::PairingDone);
+                    self.pair_retry_at = Some(Instant::now() + PAIR_RETRY);
+                    self.net.status(
+                        format!("{} trovato", self.name),
+                        "Nessuna risposta per ora: nuova richiesta tra 35 secondi (o premi P).",
+                    );
+                }
                 Pair::RequestedByUs { .. } | Pair::Confirm { .. } => {
                     self.pair = Pair::NotPaired;
                     self.net.ui(UiMsg::PairingDone);
@@ -1380,10 +1418,8 @@ impl Link {
                     self.send_pair(false, None).await;
                     self.pair = Pair::NotPaired;
                     self.net.ui(UiMsg::PairingDone);
-                    self.net.status(
-                        "Associazione rifiutata",
-                        "Premi P per chiederla di nuovo.",
-                    );
+                    self.net
+                        .status("Associazione rifiutata", "Premi P per chiederla di nuovo.");
                 }
             }
             LinkCmd::RequestPair => {
@@ -1459,9 +1495,7 @@ impl Link {
                 );
             }
         }
-        if self.pair == Pair::NotPaired
-            && self.pair_retry_at.is_some_and(|t| Instant::now() >= t)
-        {
+        if self.pair == Pair::NotPaired && self.pair_retry_at.is_some_and(|t| Instant::now() >= t) {
             self.pair_retry_at = None;
             self.request_pair().await;
         }
@@ -1550,7 +1584,8 @@ async fn stream_task(
             .await
             .context("canale: tempo scaduto")??;
         let _ = tcp.set_nodelay(true);
-        let connector = TlsConnector::from(crypto::client_config(&net.local, Expect::Pinned(cert))?);
+        let connector =
+            TlsConnector::from(crypto::client_config(&net.local, Expect::Pinned(cert))?);
         let mut tls = tokio::time::timeout(
             HANDSHAKE_TIMEOUT,
             connector.connect(ServerName::IpAddress(addr.ip().into()), tcp),
@@ -1699,7 +1734,10 @@ mod tests {
     #[test]
     fn host_port() {
         assert_eq!(parse_host_port("pc.local"), ("pc.local".into(), 17160));
-        assert_eq!(parse_host_port("10.0.0.2:17161"), ("10.0.0.2".into(), 17161));
+        assert_eq!(
+            parse_host_port("10.0.0.2:17161"),
+            ("10.0.0.2".into(), 17161)
+        );
         assert_eq!(parse_host_port("[::1]:17162"), ("::1".into(), 17162));
     }
 
