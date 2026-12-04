@@ -1,15 +1,25 @@
 # kerblam!
 
-Uno schermo per [Konnekta](../Konnekta%20(copia%201)%20(copia%202)%20(copia%201)): kerblam! si presenta sulla rete
+Uno schermo per Konnekta: kerblam! si presenta sulla rete
 come un dispositivo Konnekta (tipo `tv`) e mostra **a schermo intero** lo schermo del computer,
 **con l'audio**. Konnekta non va modificato: kerblam! parla il suo protocollo nativo (versione 1).
 
-## Avvio
+## Download
+
+Le versioni compilate sono nelle [release](https://github.com/HubDevCode/Kerblam/releases):
+Linux (x86_64, aarch64), Windows (x86_64) e macOS (Apple Silicon, Intel). Su Linux serve SDL2
+installato (`libsdl2` / `sdl2-compat`); su Windows e macOS SDL2 è già incluso.
+
+Una nuova release si pubblica con un tag: `git tag v1.0.1 && git push origin v1.0.1`.
+
+## Compilare dai sorgenti
 
 ```sh
 cargo build --release
 ./target/release/kerblam
 ```
+
+## Uso
 
 1. Konnekta sul computer vede kerblam! da solo (annunci UDP sulla porta 17160 e mDNS `_konnekta._tcp`)
    e si collega.

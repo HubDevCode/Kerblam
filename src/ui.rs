@@ -468,6 +468,10 @@ impl TextRenderer {
                 "/usr/share/fonts/noto/NotoSans-Bold.ttf",
                 "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "C:\\Windows\\Fonts\\segoeuib.ttf",
+                "C:\\Windows\\Fonts\\arialbd.ttf",
+                "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                "/Library/Fonts/Arial Bold.ttf",
             ],
         );
         let mono = find_font(
@@ -475,6 +479,10 @@ impl TextRenderer {
             &[
                 "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+                "C:\\Windows\\Fonts\\consolab.ttf",
+                "C:\\Windows\\Fonts\\courbd.ttf",
+                "/System/Library/Fonts/Supplemental/Courier New Bold.ttf",
+                "/Library/Fonts/Courier New Bold.ttf",
             ],
         );
         if sans.is_none() {
