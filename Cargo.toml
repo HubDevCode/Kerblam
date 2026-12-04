@@ -1,0 +1,45 @@
+[package]
+name = "kerblam"
+version = "0.1.0"
+edition = "2024"
+description = "Schermo a schermo intero per Konnekta: si presenta come dispositivo e riceve schermo e audio del computer"
+rust-version = "1.88"
+
+[[bin]]
+name = "kerblam"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+directories = "5"
+fontdue = "0.9"
+hex = "0.4"
+if-addrs = "0.13"
+mdns-sd = "0.13"
+openh264 = "0.9"
+rand = "0.8"
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem", "crypto"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pki-types = "1"
+sdl2 = "0.37"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+socket2 = { version = "0.5", features = ["all"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+x509-parser = "0.16"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# The software H.264 decoder must be fast even in debug builds.
+[profile.dev.package.openh264-sys2]
+opt-level = 3

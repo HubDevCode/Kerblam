@@ -1,0 +1,545 @@
+//! Lo schermo: video a schermo intero (texture YUV scalata dalla GPU),
+//! schermate di stato e codice di associazione, audio via SDL.
+
+use crate::media::{CHANNELS, SAMPLE_RATE, Shared};
+use anyhow::{Result, anyhow};
+use fontdue::{Font, FontSettings};
+use sdl2::audio::{AudioCallback, AudioSpecDesired};
+use sdl2::event::{Event, WindowEvent};
+use sdl2::keyboard::Keycode;
+use sdl2::pixels::{Color, PixelFormatEnum};
+use sdl2::rect::Rect;
+use sdl2::render::{BlendMode, Texture};
+use sdl2::video::FullscreenType;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
+
+/// Dalla rete all'interfaccia.
+#[derive(Debug, Clone)]
+pub enum UiMsg {
+    Status { title: String, detail: String },
+    /// Codice da mostrare; `ask`: serve Invio per accettare.
+    Pairing {
+        device: String,
+        code: String,
+        ask: bool,
+    },
+    PairingDone,
+    Toast(String),
+}
+
+/// Dall'interfaccia alla rete.
+#[derive(Debug, Clone, Copy)]
+pub enum Command {
+    AcceptPair,
+    RejectPair,
+    RequestPair,
+    ToggleMode,
+    Resume,
+}
+
+pub struct UiOptions {
+    pub windowed: bool,
+    pub name: String,
+    pub display: i32,
+}
+
+const TOAST_TIME: Duration = Duration::from_secs(4);
+
+struct Player {
+    shared: Arc<Shared>,
+}
+
+impl AudioCallback for Player {
+    type Channel = i16;
+
+    fn callback(&mut self, out: &mut [i16]) {
+        let mut q = self.shared.audio.lock().unwrap();
+        for s in out.iter_mut() {
+            *s = q.pop_front().unwrap_or(0);
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    title: String,
+    detail: String,
+    pairing: Option<(String, String, bool)>,
+    toast: Option<(String, Instant)>,
+}
+
+pub fn run(
+    sdl: sdl2::Sdl,
+    video: sdl2::VideoSubsystem,
+    shared: Arc<Shared>,
+    rx: std::sync::mpsc::Receiver<UiMsg>,
+    cmd: UnboundedSender<Command>,
+    opts: UiOptions,
+) -> Result<()> {
+    sdl2::hint::set("SDL_RENDER_SCALE_QUALITY", "1");
+    sdl2::hint::set("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0");
+    let bounds = video
+        .display_bounds(opts.display)
+        .map_err(|e| anyhow!("display: {e}"))?;
+    let mut wb = if opts.windowed {
+        video.window(
+            &opts.name,
+            (bounds.width() / 2).max(640),
+            (bounds.height() / 2).max(360),
+        )
+    } else {
+        video.window(&opts.name, bounds.width(), bounds.height())
+    };
+    wb.position(bounds.x(), bounds.y());
+    if opts.windowed {
+        wb.resizable().position_centered();
+    } else {
+        wb.fullscreen_desktop();
+    }
+    let window = wb.build()?;
+    let mut canvas = window
+        .into_canvas()
+        .accelerated()
+        .present_vsync()
+        .build()?;
+    let tc = canvas.texture_creator();
+    sdl.mouse().show_cursor(opts.windowed);
+
+    let audio = sdl.audio().map_err(|e| anyhow!("audio: {e}"))?;
+    let spec = AudioSpecDesired {
+        freq: Some(SAMPLE_RATE),
+        channels: Some(CHANNELS),
+        samples: Some(512),
+    };
+    let device = audio
+        .open_playback(None, &spec, |_| Player {
+            shared: shared.clone(),
+        })
+        .map_err(|e| anyhow!("uscita audio: {e}"))?;
+    device.resume();
+
+    let mut text = TextRenderer::new();
+    let mut pump = sdl.event_pump().map_err(|e| anyhow!("{e}"))?;
+    let mut state = State {
+        title: "kerblam!".into(),
+        detail: "Avvio…".into(),
+        ..Default::default()
+    };
+    let mut video_tex: Option<(Texture, usize, usize)> = None;
+    let mut overlay: Option<Texture> = None;
+    let mut dirty = true;
+    let mut last_size = (0, 0);
+    let mut was_live = false;
+
+    'main: loop {
+        for ev in pump.poll_iter() {
+            match ev {
+                Event::Quit { .. } => break 'main,
+                Event::Window {
+                    win_event: WindowEvent::SizeChanged(..) | WindowEvent::Exposed,
+                    ..
+                } => dirty = true,
+                Event::KeyDown {
+                    keycode: Some(k), ..
+                } => {
+                    let asking = state.pairing.as_ref().is_some_and(|p| p.2);
+                    match k {
+                        Keycode::Q => break 'main,
+                        Keycode::Escape if asking => {
+                            let _ = cmd.send(Command::RejectPair);
+                        }
+                        Keycode::Escape => break 'main,
+                        Keycode::F | Keycode::F11 => {
+                            let w = canvas.window_mut();
+                            let fs = if w.fullscreen_state() == FullscreenType::Off {
+                                FullscreenType::Desktop
+                            } else {
+                                FullscreenType::Off
+                            };
+                            let _ = w.set_fullscreen(fs);
+                            sdl.mouse().show_cursor(fs == FullscreenType::Off);
+                            dirty = true;
+                        }
+                        Keycode::Return | Keycode::KpEnter | Keycode::Y => {
+                            let _ = cmd.send(Command::AcceptPair);
+                        }
+                        Keycode::N | Keycode::Backspace => {
+                            let _ = cmd.send(Command::RejectPair);
+                        }
+                        Keycode::P => {
+                            let _ = cmd.send(Command::RequestPair);
+                        }
+                        Keycode::M => {
+                            let _ = cmd.send(Command::ToggleMode);
+                        }
+                        Keycode::R => {
+                            let _ = cmd.send(Command::Resume);
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        while let Ok(m) = rx.try_recv() {
+            match m {
+                UiMsg::Status { title, detail } => {
+                    state.title = title;
+                    state.detail = detail;
+                }
+                UiMsg::Pairing { device, code, ask } => state.pairing = Some((device, code, ask)),
+                UiMsg::PairingDone => state.pairing = None,
+                UiMsg::Toast(t) => state.toast = Some((t, Instant::now())),
+            }
+            dirty = true;
+        }
+        if state
+            .toast
+            .as_ref()
+            .is_some_and(|(_, t)| t.elapsed() > TOAST_TIME)
+        {
+            state.toast = None;
+            dirty = true;
+        }
+        let live = shared.video_live.load(Ordering::Relaxed);
+        if live != was_live {
+            was_live = live;
+            dirty = true;
+        }
+
+        // Nuova immagine?
+        if let Some(f) = shared.frame.lock().unwrap().take() {
+            let recreate = !matches!(&video_tex, Some((_, w, h)) if *w == f.width && *h == f.height);
+            if recreate {
+                video_tex = tc
+                    .create_texture_streaming(
+                        PixelFormatEnum::IYUV,
+                        f.width as u32,
+                        f.height as u32,
+                    )
+                    .ok()
+                    .map(|t| (t, f.width, f.height));
+            }
+            if let Some((t, _, _)) = video_tex.as_mut() {
+                let _ = t.update_yuv(None, &f.y, f.y_stride, &f.u, f.uv_stride, &f.v, f.uv_stride);
+            }
+        }
+
+        let (ww, wh) = canvas.output_size().unwrap_or((1280, 720));
+        if (ww, wh) != last_size {
+            last_size = (ww, wh);
+            dirty = true;
+        }
+        if dirty {
+            dirty = false;
+            let show_screen = !live || state.pairing.is_some();
+            overlay = if show_screen || state.toast.is_some() {
+                let mut p = Painter::new(ww as usize, wh as usize);
+                if show_screen {
+                    draw_screen(&mut p, &mut text, &state, &opts.name);
+                }
+                if let Some((t, _)) = &state.toast {
+                    draw_toast(&mut p, &mut text, t);
+                }
+                tc.create_texture_streaming(PixelFormatEnum::RGBA32, ww, wh)
+                    .ok()
+                    .map(|mut t| {
+                        let _ = t.update(None, &p.buf, ww as usize * 4);
+                        t.set_blend_mode(BlendMode::Blend);
+                        t
+                    })
+            } else {
+                None
+            };
+        }
+
+        canvas.set_draw_color(Color::RGB(0, 0, 0));
+        canvas.clear();
+        if live && let Some((t, w, h)) = &video_tex {
+            let _ = canvas.copy(t, None, fit(*w as u32, *h as u32, ww, wh));
+        }
+        if let Some(o) = &overlay {
+            let _ = canvas.copy(o, None, None);
+        }
+        canvas.present();
+        if !live {
+            // Niente video: non serve ridisegnare a ogni vsync.
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    drop(device);
+    Ok(())
+}
+
+/// Rettangolo centrato che mantiene le proporzioni.
+fn fit(w: u32, h: u32, ww: u32, wh: u32) -> Rect {
+    if w == 0 || h == 0 {
+        return Rect::new(0, 0, ww, wh);
+    }
+    let scale = (ww as f64 / w as f64).min(wh as f64 / h as f64);
+    let (dw, dh) = ((w as f64 * scale) as u32, (h as f64 * scale) as u32);
+    Rect::new(
+        ((ww - dw.min(ww)) / 2) as i32,
+        ((wh - dh.min(wh)) / 2) as i32,
+        dw.max(1),
+        dh.max(1),
+    )
+}
+
+// --- disegno ------------------------------------------------------------------
+
+const BG: [u8; 4] = [10, 12, 18, 255];
+const FG: [u8; 4] = [240, 242, 248, 255];
+const DIM: [u8; 4] = [150, 156, 172, 255];
+const ACCENT: [u8; 4] = [255, 196, 64, 255];
+
+fn draw_screen(p: &mut Painter, t: &mut TextRenderer, s: &State, name: &str) {
+    let (w, h) = (p.w as f32, p.h as f32);
+    p.fill(0, 0, p.w, p.h, BG);
+    let unit = h.min(w * 9.0 / 16.0);
+    t.draw_centered(p, Face::Sans, name, unit / 22.0, unit * 0.07, DIM);
+    if let Some((device, code, ask)) = &s.pairing {
+        let mut y = h * 0.24;
+        y += t.draw_centered(
+            p,
+            Face::Sans,
+            &format!("Associazione con {device}"),
+            unit / 16.0,
+            y,
+            FG,
+        ) * 1.6;
+        y += t.draw_centered(p, Face::Mono, code, unit / 7.0, y, ACCENT) * 1.4;
+        let lines: Vec<String> = if *ask {
+            vec![
+                "Controlla che sul computer compaia lo stesso codice.".into(),
+                "Invio per accettare, N per rifiutare.".into(),
+            ]
+        } else {
+            vec![
+                format!("Su {device}, in Konnekta, accetta la richiesta di {name}"),
+                "e controlla che il codice sia lo stesso.".into(),
+            ]
+        };
+        for l in lines {
+            y += t.draw_centered(p, Face::Sans, &l, unit / 30.0, y, DIM) * 1.35;
+        }
+    } else {
+        let mut y = h * 0.34;
+        y += t.draw_centered(p, Face::Sans, &s.title, unit / 13.0, y, FG) * 1.7;
+        for l in s.detail.lines() {
+            y += t.draw_centered(p, Face::Sans, l, unit / 30.0, y, DIM) * 1.4;
+        }
+    }
+    t.draw_centered(
+        p,
+        Face::Sans,
+        "M modalità   R riprendi   P associa   F schermo intero   Q esci",
+        unit / 48.0,
+        h - unit * 0.07,
+        [90, 96, 112, 255],
+    );
+}
+
+fn draw_toast(p: &mut Painter, t: &mut TextRenderer, text: &str) {
+    let unit = (p.h as f32).min(p.w as f32 * 9.0 / 16.0);
+    let px = unit / 34.0;
+    let tw = t.width(Face::Sans, text, px);
+    let (bw, bh) = (tw + px * 2.0, px * 2.2);
+    let x = (p.w as f32 - bw) / 2.0;
+    let y = p.h as f32 - unit * 0.14 - bh;
+    p.fill(
+        x.max(0.0) as usize,
+        y.max(0.0) as usize,
+        bw as usize,
+        bh as usize,
+        [20, 22, 30, 220],
+    );
+    t.draw(p, Face::Sans, text, px, x + px, y + px * 0.45, FG);
+}
+
+struct Painter {
+    w: usize,
+    h: usize,
+    buf: Vec<u8>,
+}
+
+impl Painter {
+    fn new(w: usize, h: usize) -> Self {
+        Self {
+            w,
+            h,
+            buf: vec![0; w * h * 4],
+        }
+    }
+
+    fn blend(&mut self, x: usize, y: usize, c: [u8; 4], cover: f32) {
+        if x >= self.w || y >= self.h {
+            return;
+        }
+        let i = (y * self.w + x) * 4;
+        let a = (c[3] as f32 / 255.0) * cover;
+        let d = &mut self.buf[i..i + 4];
+        let da = d[3] as f32 / 255.0;
+        let oa = a + da * (1.0 - a);
+        if oa <= 0.0 {
+            return;
+        }
+        for k in 0..3 {
+            d[k] = ((c[k] as f32 * a + d[k] as f32 * da * (1.0 - a)) / oa) as u8;
+        }
+        d[3] = (oa * 255.0) as u8;
+    }
+
+    fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, c: [u8; 4]) {
+        for yy in y..(y + h).min(self.h) {
+            for xx in x..(x + w).min(self.w) {
+                self.blend(xx, yy, c, 1.0);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Face {
+    Sans,
+    Mono,
+}
+
+struct TextRenderer {
+    sans: Option<Font>,
+    mono: Option<Font>,
+    cache: HashMap<(Face, char, u32), (fontdue::Metrics, Vec<u8>)>,
+}
+
+fn find_font(pattern: &str, fallbacks: &[&str]) -> Option<Font> {
+    let from_fc = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", pattern])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .filter(|s| !s.is_empty());
+    let candidates = from_fc
+        .into_iter()
+        .chain(fallbacks.iter().map(|s| s.to_string()));
+    for path in candidates {
+        if let Ok(data) = std::fs::read(&path)
+            && let Ok(f) = Font::from_bytes(data, FontSettings::default())
+        {
+            tracing::debug!(font = %path, "carattere");
+            return Some(f);
+        }
+    }
+    None
+}
+
+impl TextRenderer {
+    fn new() -> Self {
+        let sans = find_font(
+            "sans:bold",
+            &[
+                "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            ],
+        );
+        let mono = find_font(
+            "monospace:bold",
+            &[
+                "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+            ],
+        );
+        if sans.is_none() {
+            tracing::warn!("nessun carattere trovato: le scritte non saranno visibili");
+        }
+        Self {
+            mono: mono.or_else(|| sans.clone()),
+            sans,
+            cache: HashMap::new(),
+        }
+    }
+
+    fn font(&self, f: Face) -> Option<&Font> {
+        match f {
+            Face::Sans => self.sans.as_ref(),
+            Face::Mono => self.mono.as_ref(),
+        }
+    }
+
+    fn glyph(&mut self, f: Face, c: char, px: f32) -> Option<&(fontdue::Metrics, Vec<u8>)> {
+        let key = (f, c, px.to_bits());
+        if !self.cache.contains_key(&key) {
+            let g = self.font(f)?.rasterize(c, px);
+            self.cache.insert(key, g);
+        }
+        self.cache.get(&key)
+    }
+
+    fn width(&mut self, f: Face, s: &str, px: f32) -> f32 {
+        s.chars()
+            .filter_map(|c| self.glyph(f, c, px).map(|g| g.0.advance_width))
+            .sum()
+    }
+
+    /// Disegna `s` con l'angolo in alto a sinistra in (x, y); restituisce
+    /// l'altezza della riga.
+    fn draw(&mut self, p: &mut Painter, f: Face, s: &str, px: f32, x: f32, y: f32, c: [u8; 4]) -> f32 {
+        let Some(lm) = self.font(f).and_then(|fo| fo.horizontal_line_metrics(px)) else {
+            return px;
+        };
+        let baseline = y + lm.ascent;
+        let mut pen = x;
+        for ch in s.chars() {
+            let Some((m, bitmap)) = self.glyph(f, ch, px).cloned() else {
+                continue;
+            };
+            let gx = pen + m.xmin as f32;
+            let gy = baseline - m.height as f32 - m.ymin as f32;
+            for row in 0..m.height {
+                for col in 0..m.width {
+                    let cov = bitmap[row * m.width + col];
+                    if cov == 0 {
+                        continue;
+                    }
+                    let (px_, py_) = (gx as i64 + col as i64, gy as i64 + row as i64);
+                    if px_ >= 0 && py_ >= 0 {
+                        p.blend(px_ as usize, py_ as usize, c, cov as f32 / 255.0);
+                    }
+                }
+            }
+            pen += m.advance_width;
+        }
+        lm.new_line_size
+    }
+
+    fn draw_centered(&mut self, p: &mut Painter, f: Face, s: &str, px: f32, y: f32, c: [u8; 4]) -> f32 {
+        // Riduce le righe troppo lunghe per lo schermo.
+        let mut px = px;
+        let max = p.w as f32 * 0.92;
+        let w = self.width(f, s, px);
+        if w > max {
+            px *= max / w;
+        }
+        let w = self.width(f, s, px);
+        self.draw(p, f, s, px, (p.w as f32 - w) / 2.0, y, c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_keeps_aspect() {
+        let r = fit(1920, 1080, 3840, 2160);
+        assert_eq!((r.x(), r.y(), r.width(), r.height()), (0, 0, 3840, 2160));
+        let r = fit(1080, 1920, 1920, 1080);
+        assert_eq!(r.height(), 1080);
+        assert_eq!(r.y(), 0);
+        assert!(r.x() > 0);
+    }
+}
