@@ -1,6 +1,7 @@
 //! Lo schermo: video a schermo intero (texture YUV scalata dalla GPU),
 //! schermate di stato e codice di associazione, audio via SDL.
 
+use crate::art::Painter;
 use crate::media::{CHANNELS, SAMPLE_RATE, Shared};
 use anyhow::{Result, anyhow};
 use fontdue::{Font, FontSettings};
@@ -714,60 +715,6 @@ fn draw_toast(p: &mut Painter, t: &mut TextRenderer, text: &str) {
         [20, 22, 30, 220],
     );
     t.draw(p, Face::Sans, text, px, x + px, y + px * 0.45, FG);
-}
-
-struct Painter {
-    w: usize,
-    h: usize,
-    buf: Vec<u8>,
-}
-
-impl Painter {
-    fn new(w: usize, h: usize) -> Self {
-        Self {
-            w,
-            h,
-            buf: vec![0; w * h * 4],
-        }
-    }
-
-    fn blend(&mut self, x: usize, y: usize, c: [u8; 4], cover: f32) {
-        if x >= self.w || y >= self.h {
-            return;
-        }
-        let i = (y * self.w + x) * 4;
-        let a = (c[3] as f32 / 255.0) * cover;
-        let d = &mut self.buf[i..i + 4];
-        let da = d[3] as f32 / 255.0;
-        let oa = a + da * (1.0 - a);
-        if oa <= 0.0 {
-            return;
-        }
-        for k in 0..3 {
-            d[k] = ((c[k] as f32 * a + d[k] as f32 * da * (1.0 - a)) / oa) as u8;
-        }
-        d[3] = (oa * 255.0) as u8;
-    }
-
-    /// Debug: la schermata su sfondo nero, in PPM.
-    fn save_ppm(&self, path: &std::path::Path) {
-        let mut out = format!("P6\n{} {}\n255\n", self.w, self.h).into_bytes();
-        for px in self.buf.as_chunks::<4>().0 {
-            let a = px[3] as u32;
-            out.extend(px[..3].iter().map(|&c| (c as u32 * a / 255) as u8));
-        }
-        if let Err(e) = std::fs::write(path, out) {
-            tracing::warn!("salvataggio della schermata: {e}");
-        }
-    }
-
-    fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, c: [u8; 4]) {
-        for yy in y..(y + h).min(self.h) {
-            for xx in x..(x + w).min(self.w) {
-                self.blend(xx, yy, c, 1.0);
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

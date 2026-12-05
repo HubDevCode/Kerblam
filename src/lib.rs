@@ -7,6 +7,7 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod art;
 mod crypto;
 mod media;
 mod net;
