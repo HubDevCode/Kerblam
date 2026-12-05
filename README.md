@@ -1,10 +1,13 @@
+<p align="center"><img src="assets/kerblam.svg" width="128" alt="kerblam!: il pacco dei dati con le onde del segnale"></p>
+
 # kerblam!
 
 **Uno schermo in più per [Konnekta](#cosè-konnekta), con l'audio.**
 
 kerblam! trasforma qualsiasi computer, telefono, tablet o TV in uno schermo per il tuo PC:
-si presenta sulla rete come un dispositivo Konnekta di tipo `tv`, si associa con il codice di
-sicurezza di Konnekta e mostra **a schermo intero** lo schermo del computer, **con l'audio**.
+si presenta sulla rete come un dispositivo Konnekta di tipo `tv`, aspetta che in Konnekta tu
+prema **Associa**, mostra il codice di sicurezza e poi mostra **a schermo intero** lo schermo del
+computer, **con l'audio**.
 Può fare da **monitor in più** (il computer vede un nuovo monitor virtuale) oppure **duplicare**
 lo schermo che hai già.
 
@@ -27,6 +30,7 @@ che Konnekta offre già.
 - [Modalità video e audio](#modalità-video-e-audio)
 - [Opzioni da riga di comando](#opzioni-da-riga-di-comando)
 - [Comandi: tastiera, mouse, tocco, telecomando](#comandi-tastiera-mouse-tocco-telecomando)
+- [Nome, Ricorda e Dimentica](#nome-ricorda-e-dimentica)
 - [Dati salvati](#dati-salvati)
 - [Rete e firewall](#rete-e-firewall)
 - [Risoluzione dei problemi](#risoluzione-dei-problemi)
@@ -49,9 +53,17 @@ che Konnekta offre già.
   kerblam!, come un monitor con le casse.
 - **Zero configurazione**: Konnekta trova kerblam! da solo sulla rete locale (annunci UDP e mDNS).
   Funziona anche attraverso VPN come Tailscale con `--connect`.
-- **Associazione sicura**: TLS reciproco e lo stesso codice di 16 caratteri che Konnekta mostra
-  per ogni dispositivo; dopo l'associazione il certificato del computer viene fissato.
-- **Si ricollega da solo**: il computer associato viene richiamato a ogni riavvio.
+- **L'associazione la chiedi tu, da Konnekta**: kerblam! non si associa da solo a nessun
+  computer. Compare in Konnekta, premi **Associa** e confronti il codice di 16 caratteri:
+  TLS reciproco, e dopo la conferma il certificato del computer viene fissato.
+- **Si ricollega da solo, per il tempo che scegli**: un computer associato che si scollega viene
+  richiamato da solo; se resta scollegato più di 5, 10, 30 o 60 minuti (a scelta, o mai) viene
+  dimenticato e serve di nuovo il codice.
+- **Un nome tutto suo**: al primo avvio kerblam! si chiama `kerblam-` e quattro cifre a caso
+  (per esempio `kerblam-4821`), così più schermi sulla stessa rete si distinguono. Il nome resta
+  salvato e si cambia dal menu; Konnekta riconosce lo schermo anche con il nome nuovo.
+- **Animazione di avvio**: il pacco dei dati arriva per teletrasporto, atterra con un'onda d'urto
+  e accende le onde del segnale. Un tasto o un tocco la salta.
 - **Tempo reale**: decodifica H.264 su un thread dedicato, immagine scalata dalla GPU, audio con
   un buffer corto che scarta il ritardo invece di accumularlo.
 - **Ovunque**: Linux, Windows, macOS e Android (telefoni, tablet e Android TV), con comandi da
@@ -133,21 +145,22 @@ Vedi [Android e Android TV](#android-e-android-tv).
 ## Primo avvio
 
 1. **Avvia Konnekta sul computer** e kerblam! sul dispositivo che farà da schermo, sulla stessa
-   rete.
-2. **kerblam! trova il computer** da solo (o viene trovato) e chiede l'associazione. A schermo
-   compare un codice di 16 caratteri, per esempio `3F9A 0C1D 77B2 E450`.
-3. **In Konnekta accetta la richiesta** e controlla che il codice sia **lo stesso** su entrambi gli
-   schermi. Se è diverso, rifiuta: qualcuno si sta mettendo in mezzo.
-4. Dopo l'associazione kerblam! chiede a Konnekta i permessi **"Remote desktop"** e
+   rete. Dopo l'animazione kerblam! mostra **In attesa di Konnekta** e il suo nome, per esempio
+   `kerblam-4821` (in alto e nel testo).
+2. **In Konnekta scegli quel nome** tra i dispositivi e premi **Associa**. kerblam! non chiede
+   niente da solo: aspetta questa richiesta.
+3. Su kerblam! compare un codice di 16 caratteri, per esempio `3F9A 0C1D 77B2 E450`. **In
+   Konnekta controlla che sia lo stesso e conferma.** Se è diverso, rifiuta: qualcuno si sta
+   mettendo in mezzo.
+4. Dopo la conferma kerblam! chiede a Konnekta i permessi **"Remote desktop"** e
    **"System audio"**. Konnekta li applica con la sincronizzazione dei permessi e lo segnala come
    avviso di sicurezza. Con `--no-grant` vanno concessi a mano nelle impostazioni del dispositivo
    in Konnekta.
 5. **Lo schermo compare**, con l'audio.
 
-Ai riavvii successivi non serve fare niente: il computer associato si ricollega da solo.
-
-Per **dimenticare un computer** cancellane la voce da `trusted.json` (vedi
-[Dati salvati](#dati-salvati)) e dissocia kerblam! anche in Konnekta.
+Se il computer si scollega (Konnekta chiuso, rete persa, kerblam! chiuso) e torna entro il tempo
+di **Ricorda** (10 minuti all'inizio), si ricollega da solo, senza codice. Dopo, kerblam! lo
+dimentica: si riparte dal punto 2. Vedi [Nome, Ricorda e Dimentica](#nome-ricorda-e-dimentica).
 
 ---
 
@@ -168,19 +181,20 @@ Come si comporta:
 - Tiene attivo il Wi-Fi ad alte prestazioni e accetta gli annunci multicast, che molti telefoni
   altrimenti scartano.
 - Compare tra le app anche su **Android TV** (Google TV, box e chiavette Android).
-- Non ha opzioni da riga di comando: usa i valori predefiniti (`extend`, audio `system`, fps
-  dinamici, nome `kerblam!`). Gli fps si cambiano dalla barra dei comandi e restano salvati.
+- Non ha opzioni da riga di comando: usa i valori predefiniti (`extend`, audio `system`).
+  Nome, fps e **Ricorda** si cambiano dalla barra dei comandi e restano salvati; per scrivere il
+  nome si apre la tastiera a schermo.
 
 Comandi:
 
 | Azione | Cosa fa |
 |---|---|
-| Tocco sullo schermo, **OK** o **Menu** sul telecomando | apre la barra con **Modalità**, **Fps**, **Riprendi**, **Associa**, **Esci** |
+| Tocco sullo schermo, **OK** o **Menu** sul telecomando | apre la barra con **Modalità**, **Fps**, **Riprendi**, **Nome**, **Ricorda**, **Dimentica**, **Esci** |
 | Frecce | scelgono un pulsante della barra |
 | **OK** / Invio | conferma il pulsante scelto |
-| **Indietro** | chiude la barra; se la barra è chiusa esce dall'app |
+| **Indietro** | chiude la barra o annulla il nome che stai scrivendo; se no esce dall'app |
 
-La barra si chiude da sola dopo 6 secondi. Per i log: `adb logcat -s kerblam`.
+La barra si chiude da sola dopo 6 secondi. Un tocco salta l'animazione di avvio. Per i log: `adb logcat -s kerblam`.
 
 Se un aggiornamento non si installa sopra la versione precedente (firma diversa), disinstalla
 prima la vecchia app: l'associazione andrà rifatta.
@@ -232,16 +246,18 @@ kerblam [OPZIONI]
 
 | Opzione | Predefinito | Descrizione |
 |---|---|---|
-| `--name <NOME>` | `kerblam!` | Nome con cui kerblam! compare in Konnekta (1–64 caratteri). |
+| `--name <NOME>` | ultimo nome scelto, all'inizio `kerblam-` e quattro cifre a caso | Nome con cui kerblam! compare in Konnekta (1–64 caratteri). Vale solo per questa volta: il nome salvato non cambia. |
 | `--mode <extend\|mirror>` | `extend` | Modalità video, vedi sopra. |
 | `--audio <system\|screen\|off>` | `system` | Modalità audio, vedi sopra. |
 | `--connect <HOST[:PORTA]>` | — | Computer da chiamare direttamente, oltre alla scoperta automatica (per esempio un indirizzo Tailscale). Porta predefinita 17160. Ripetibile. |
 | `--no-discovery` | spento | Niente annunci UDP/mDNS e nessuna chiamata ai computer che si annunciano: solo `--connect` e i computer già associati. |
 | `--size <LxA>` | risoluzione dello schermo | Risoluzione chiesta a Konnekta, per esempio `1920x1080` (da 320x240 a 7680x4320; viene arrotondata a valori pari). |
 | `--fps <dinamico\|24\|30\|60>` | ultima scelta, all'inizio `dinamico` | Immagini al secondo, vedi [Immagini al secondo](#immagini-al-secondo-fps). |
+| `--remember <5\|10\|30\|60\|sempre>` | ultima scelta, all'inizio `10` | Minuti per cui ricordare un computer scollegato; dopo serve di nuovo il codice. Vedi [Nome, Ricorda e Dimentica](#nome-ricorda-e-dimentica). |
+| `--no-splash` | spento | Senza l'animazione di avvio. |
 | `--display <N>` | `0` | Schermo su cui aprirsi, se ce n'è più di uno (0 = il primo). |
 | `--windowed` | spento | In finestra invece che a schermo intero. |
-| `--confirm` | spento | Per completare l'associazione serve anche **Invio** su kerblam! (o *Accetta* nella barra). |
+| `--confirm` | spento | Quando Konnekta chiede l'associazione serve anche **Invio** su kerblam! (o *Accetta* nella barra). |
 | `--no-grant` | spento | Non chiede a Konnekta i permessi "Remote desktop" e "System audio": vanno concessi a mano. |
 | `--data-dir <CARTELLA>` | vedi [Dati salvati](#dati-salvati) | Dove tenere identità e computer associati. |
 | `-h`, `--help` | | Aiuto. |
@@ -272,7 +288,9 @@ Log dettagliati: `RUST_LOG=kerblam=debug kerblam`.
 | **M** | Cambia modalità (monitor in più ↔ duplica). |
 | **V** | Cambia gli fps: dinamici → 24 → 30 → 60. |
 | **R** | Riprende la condivisione fermata dal computer. |
-| **P** | Chiede di nuovo l'associazione. |
+| **E** | Cambia il nome (Invio salva, Esc annulla). |
+| **T** | Ricorda i computer scollegati: 5 → 10 → 30 → 60 minuti → sempre. |
+| **D** (due volte) | Dimentica subito i computer associati. |
 | **Invio** / **Y** | Accetta l'associazione (con `--confirm`). |
 | **N** / Backspace | Rifiuta l'associazione. |
 | **F**, **F11** | Schermo intero sì/no. |
@@ -280,18 +298,67 @@ Log dettagliati: `RUST_LOG=kerblam=debug kerblam`.
 | **Clic** / tocco | Apre la barra dei comandi; un clic su un pulsante lo esegue, fuori la chiude. |
 | **OK** / **Menu** (telecomando) | Apre la barra dei comandi; frecce per scegliere, OK per confermare. |
 | **Indietro** (Android) | Chiude la barra o esce. |
+| Qualsiasi tasto, clic o tocco durante l'animazione | La salta. |
+
+---
+
+## Nome, Ricorda e Dimentica
+
+### Nome
+
+Al primo avvio kerblam! sceglie un nome a caso, `kerblam-` e quattro cifre (per esempio
+`kerblam-4821`), e lo salva in `settings.json`: resta quello a ogni riavvio, e più schermi sulla
+stessa rete si distinguono subito. Il nome si vede in alto su kerblam! e in Konnekta.
+
+Per cambiarlo: pulsante **Nome** nella barra dei comandi, o tasto **E**. Scrivi il nuovo nome
+(da 1 a 64 caratteri) e premi **Invio**; **Esc** annulla. Lasciando il campo vuoto kerblam!
+sceglie un nuovo nome a caso. Su Android si apre la tastiera a schermo.
+
+Konnekta riconosce i dispositivi dal loro `deviceId`, non dal nome: dopo il cambio kerblam! si
+ricollega da solo, Konnekta riceve il nome nuovo e aggiorna la voce **dello stesso dispositivo**,
+senza rifare l'associazione e senza crearne una seconda.
+
+### Ricorda
+
+Quando un computer associato si scollega (Konnekta chiuso, rete persa, kerblam! chiuso),
+kerblam! lo ricorda ancora per un po': se torna entro quel tempo si ricollega da solo, senza
+codice. Passato il tempo kerblam! lo dimentica, e per rivedere lo schermo bisogna associarlo di
+nuovo da Konnekta, con il codice.
+
+| Scelta | Cosa fa |
+|---|---|
+| **Ricorda 5 min** | Dimentica un computer scollegato da più di 5 minuti. |
+| **Ricorda 10 min** (predefinito) | … da più di 10 minuti. |
+| **Ricorda 30 min** | … da più di 30 minuti. |
+| **Ricorda 1 ora** | … da più di un'ora. |
+| **Ricorda sempre** | Non dimentica mai: si ricollega da solo anche dopo giorni. |
+
+Si cambia con il pulsante **Ricorda** o con il tasto **T** (passa in ordine fra le scelte) e resta
+salvato in `settings.json`; `--remember` ha la precedenza. Il tempo conta anche a kerblam! chiuso:
+riaprendolo dopo un'ora con **Ricorda 10 min**, il computer va riassociato. Nella schermata
+d'attesa kerblam! mostra per quanto ricorda ancora ogni computer.
+
+Konnekta di suo non dimentica i dispositivi: quando un computer che kerblam! ha dimenticato si
+ricollega, kerblam! gli dice che l'associazione non c'è più, e Konnekta la toglie anche dal suo
+lato. Così in Konnekta ricompare il pulsante **Associa**.
+
+### Dimentica
+
+Il pulsante **Dimentica** (o il tasto **D**), premuto **due volte** entro 4 secondi, dimentica
+subito tutti i computer associati, anche quelli collegati in quel momento: la condivisione si
+ferma e per rivederla bisogna associare di nuovo kerblam! da Konnekta.
 
 ---
 
 ## Dati salvati
 
-kerblam! salva due file nella sua cartella dei dati:
+kerblam! salva tre file nella sua cartella dei dati:
 
 | File | Contenuto |
 |---|---|
 | `identity.json` | L'identità di kerblam!: `deviceId` casuale, certificato autofirmato e chiave privata ECDSA P-256. Scritto con permessi `600` su Linux e macOS. |
-| `trusted.json` | I computer associati: nome, certificato fissato, ultimo indirizzo e porta, permessi chiesti. |
-| `settings.json` | Le scelte fatte dalla barra dei comandi (per ora gli fps). |
+| `trusted.json` | I computer associati: nome, certificato fissato, ultimo indirizzo e porta, permessi chiesti, quando si sono scollegati. |
+| `settings.json` | Le scelte fatte dalla barra dei comandi: nome, fps, Ricorda. |
 
 | Sistema | Cartella predefinita |
 |---|---|
@@ -331,11 +398,12 @@ sudo ufw allow 5353/udp
 
 | A schermo / sintomo | Cosa fare |
 |---|---|
-| **In attesa di Konnekta** e non succede niente | Controlla che Konnekta sia aperto sul computer e che i due dispositivi siano nella stessa rete; controlla il firewall; prova `--connect <ip-del-computer>`. |
-| **Nessuna risposta per ora: nuova richiesta tra 35 secondi** | Konnekta non ha ancora accettato: guarda le notifiche sul computer. Puoi premere **P** per richiedere subito. |
-| **Associazione rifiutata** | Il computer ha rifiutato, o gli orologi dei due dispositivi sono troppo diversi (più di 30 minuti): sistema data e ora e premi **P**. |
-| **Certificato diverso** | Il computer si presenta con un certificato diverso da quello associato (per esempio Konnekta reinstallato): cancella la sua voce da `trusted.json` e riassocia. |
-| **Associazione rimossa** | Il computer ha dissociato kerblam!: premi **P** per chiedere di nuovo. |
+| **In attesa di Konnekta** e kerblam! non compare in Konnekta | Controlla che Konnekta sia aperto sul computer e che i due dispositivi siano nella stessa rete; controlla il firewall; prova `--connect <ip-del-computer>`. |
+| **In attesa dell'associazione** | Konnekta vede kerblam!: in Konnekta scegli il nome di kerblam! e premi **Associa**. |
+| **Associazione non riuscita** | Il codice è stato rifiutato in Konnekta, non è stato confermato entro 45 secondi, o gli orologi dei due dispositivi sono troppo diversi (più di 30 minuti): sistema data e ora e premi di nuovo **Associa** in Konnekta. |
+| Konnekta dice che kerblam! è associato ma lo schermo non arriva, poi lo dissocia | kerblam! lo aveva dimenticato (tempo di **Ricorda** passato, o **Dimentica**): è normale, premi di nuovo **Associa** in Konnekta. |
+| **Certificato diverso** | Il computer si presenta con un certificato diverso da quello associato (per esempio Konnekta reinstallato): premi due volte **Dimentica** (o cancella la sua voce da `trusted.json`) e riassocia. |
+| **Associazione rimossa** | Il computer ha dissociato kerblam!: per riassociarlo premi **Associa** in Konnekta. |
 | **… non condivide lo schermo** / richiesta del permesso "Remote desktop" | In Konnekta, nel dispositivo kerblam!, attiva i permessi "Remote desktop" e "System audio". |
 | **Manca qualcosa sul computer** | Sul computer manca un componente per catturare schermo o audio: il messaggio dice quale e come installarlo. kerblam! riprova da solo ogni 30 secondi. |
 | **Monitor virtuale non disponibile: duplico lo schermo** | Il computer non usa Hyprland o Sway: kerblam! è passato da solo a `mirror`. |
@@ -377,6 +445,9 @@ SDL2:
   Con CMake 4 serve anche `CMAKE_POLICY_VERSION_MINIMUM=3.5` nell'ambiente.
 
 Test: `cargo test`.
+
+L'icona è disegnata dal codice (`src/art.rs`): dopo averla cambiata,
+`KERBLAM_WRITE_ICONS=1 cargo test` rigenera `assets/kerblam.svg` e i drawable di Android.
 
 ### Android
 
@@ -427,17 +498,23 @@ flowchart LR
 ```
 
 1. **Scoperta**: kerblam! si annuncia via broadcast UDP sulla porta 17160 e via mDNS
-   (`_konnekta._tcp`) come dispositivo di tipo `tv`, e ascolta gli annunci dei computer. Accetta
-   connessioni TLS sulle porte 17160–17168 e, se serve, chiama lui il computer (annunci ricevuti,
-   indirizzi `--connect`, ultimo indirizzo noto).
+   (`_konnekta._tcp`) come dispositivo di tipo `tv`: Konnekta lo vede e si collega da solo.
+   kerblam! accetta connessioni TLS sulle porte 17160–17168 e chiama lui soltanto i computer
+   **già associati** (ultimo indirizzo noto, o quando si annunciano) e gli indirizzi `--connect`.
 2. **Connessione**: TLS 1.3/1.2 **reciproco** con certificati autofirmati (`CN = deviceId`).
-   L'identità viene scambiata solo dentro il canale cifrato.
-3. **Associazione**: entrambi mostrano il codice
+   L'identità (con il nome) viene scambiata solo dentro il canale cifrato.
+3. **Associazione**: la chiede sempre Konnekta (`konnekta.pair` con `pair: true` e l'ora).
+   kerblam! risponde sì e mostra il codice
    `hex(SHA-256(max(pkA, pkB) ‖ min(pkA, pkB) ‖ timestamp))[0..16]`, calcolato dalle due chiavi
-   pubbliche. Dopo l'accettazione il certificato del computer viene **fissato** in `trusted.json`.
-4. **Permessi**: kerblam! chiede "Remote desktop" e "System audio" (oltre ai permessi non
+   pubbliche; l'utente lo confronta in Konnekta e conferma. Konnekta allora manda i permessi, e
+   solo a quel punto kerblam! **fissa** il certificato del computer in `trusted.json`.
+4. **Ricorda**: quando il collegamento con un computer associato si chiude, kerblam! salva l'ora
+   in `trusted.json`; ogni 10 secondi (e all'avvio) dimentica chi è scollegato da più del tempo
+   scelto. Se un computer dimenticato si ricollega credendosi ancora associato, kerblam! gli
+   manda `pair: false` e Konnekta toglie l'associazione.
+5. **Permessi**: kerblam! chiede "Remote desktop" e "System audio" (oltre ai permessi non
    sensibili che Konnekta concede di norma).
-5. **Flussi**: kerblam! chiede `konnekta.extend` (monitor virtuale) o `konnekta.desktop` (schermo
+6. **Flussi**: kerblam! chiede `konnekta.extend` (monitor virtuale) o `konnekta.desktop` (schermo
    così com'è) e `konnekta.systemaudio`. Konnekta li offre su canali TLS laterali, con lo stesso
    certificato fissato, in frame binari:
 
@@ -446,11 +523,11 @@ flowchart LR
    ```
 
    `kind`: 1 audio (PCM s16le 48 kHz stereo), 2 video (H.264 Annex B), 3 controllo.
-6. **Schermo**: il video viene decodificato da OpenH264 su un thread dedicato; l'ultima immagine
+7. **Schermo**: il video viene decodificato da OpenH264 su un thread dedicato; l'ultima immagine
    pronta va in una texture YUV che la GPU scala a tutto schermo mantenendo le proporzioni. Le
    schermate di stato sono disegnate in software (fontdue) su una texture trasparente sopra il
    video.
-7. **Audio**: SDL2 lo riproduce da un buffer corto; oltre 160 ms di ritardo il vecchio viene
+8. **Audio**: SDL2 lo riproduce da un buffer corto; oltre 160 ms di ritardo il vecchio viene
    scartato (se ne tengono 60 ms), così l'audio resta allineato al video.
 
 Su **Android** lo stesso codice Rust è compilato come libreria (`libkerblam.so`) e avviato da
@@ -461,9 +538,11 @@ WifiLock per la scoperta e lo streaming via Wi-Fi.
 
 ## Sicurezza
 
-- Nessuna connessione viene accettata come "fidata" senza il **codice di associazione** confermato
-  sul computer (e su kerblam!, con `--confirm`). Prima dell'associazione i messaggi sono limitati a
-  64 KiB.
+- kerblam! non si associa mai da solo: l'associazione parte da Konnekta e nessuna connessione
+  viene accettata come "fidata" senza il **codice di associazione** confermato sul computer (e su
+  kerblam!, con `--confirm`). Prima dell'associazione i messaggi sono limitati a 64 KiB.
+- Un computer scollegato da più del tempo di **Ricorda** viene dimenticato: per tornare a vedere
+  lo schermo serve di nuovo il codice.
 - Dopo l'associazione il computer è riconosciuto solo dal suo **certificato fissato**: un
   dispositivo che usa lo stesso nome o lo stesso `deviceId` con un certificato diverso viene
   rifiutato ("Certificato diverso").
@@ -486,9 +565,11 @@ WifiLock per la scoperta e lo streaming via Wi-Fi.
 │   ├── net.rs         # scoperta, connessioni, associazione, permessi, flussi
 │   ├── proto.rs       # pacchetti JSON di Konnekta e frame binari dei flussi
 │   ├── crypto.rs      # identità, certificati, TLS reciproco, codice di associazione
-│   ├── store.rs       # identity.json, trusted.json e settings.json
+│   ├── store.rs       # identity.json, trusted.json e settings.json, nome casuale, Ricorda
 │   ├── media.rs       # decoder H.264 e buffer audio
-│   ├── ui.rs          # finestra SDL2, schermate, barra dei comandi, audio
+│   ├── ui.rs          # finestra SDL2, schermate, barra dei comandi, nome, audio
+│   ├── splash.rs      # animazione di avvio
+│   ├── art.rs         # disegno in software e geometria dell'icona
 │   └── android.rs     # ingresso SDL_main, log su logcat, cartella dati (solo Android)
 ├── android/
 │   ├── build.sh             # costruisce l'APK senza Gradle
@@ -496,6 +577,7 @@ WifiLock per la scoperta e lo streaming via Wi-Fi.
 │   ├── sdl-armv7.cmake      # toolchain CMake per SDL2 su armeabi-v7a
 │   ├── java/                # SDLActivity (SDL 2.26.4) e KerblamActivity
 │   └── res/                 # icona, banner per Android TV, stringhe
+├── assets/kerblam.svg # l'icona
 ├── build.rs           # su Android collega libc++ statica e pagine da 16 KB
 └── .github/workflows/release.yml   # compila e pubblica le release
 ```
@@ -537,8 +619,8 @@ compilazione.
   `--fps 30` o una `--size` più piccola. Su Android la risoluzione è limitata a 1920x1080.
 - kerblam! mostra lo schermo ma **non manda input** al computer (niente mouse o tastiera remoti).
 - I programmi per Windows e macOS non sono firmati: al primo avvio il sistema chiede conferma.
-- Su Android non ci sono opzioni: nome, modalità e audio sono quelli predefiniti (modalità e fps
-  si cambiano dalla barra dei comandi).
+- Su Android non ci sono opzioni da riga di comando: modalità e audio partono da quelli
+  predefiniti (modalità, fps, nome e Ricorda si cambiano dalla barra dei comandi).
 
 ---
 
