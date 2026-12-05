@@ -62,8 +62,12 @@ che Konnekta offre già.
 - **Un nome tutto suo**: al primo avvio kerblam! si chiama `kerblam-` e quattro cifre a caso
   (per esempio `kerblam-4821`), così più schermi sulla stessa rete si distinguono. Il nome resta
   salvato e si cambia dal menu; Konnekta riconosce lo schermo anche con il nome nuovo.
-- **Animazione di avvio**: il pacco dei dati arriva per teletrasporto, atterra con un'onda d'urto
-  e accende le onde del segnale. Un tasto o un tocco la salta.
+- **Animazione di avvio**: il pacco dei dati viaggia nel vortice del tempo e si materializza a
+  impulsi, come una certa cabina blu, con righe da ologramma e colori sfasati che si ricompongono.
+  Atterra, accende le onde del segnale e scrive il proprio nome. Poi restano tre secondi di
+  composizione finale. I suoni sono leggeri e a tempo con le immagini: il vento del vortice, il
+  respiro della materializzazione, l'arrivo, i bip delle onde. Un tasto o un tocco la salta e
+  il suono sfuma.
 - **Tempo reale**: decodifica H.264 su un thread dedicato, immagine scalata dalla GPU, audio con
   un buffer corto che scarta il ritardo invece di accumularlo.
 - **Ovunque**: Linux, Windows, macOS e Android (telefoni, tablet e Android TV), con comandi da
@@ -255,6 +259,7 @@ kerblam [OPZIONI]
 | `--fps <dinamico\|24\|30\|60>` | ultima scelta, all'inizio `dinamico` | Immagini al secondo, vedi [Immagini al secondo](#immagini-al-secondo-fps). |
 | `--remember <5\|10\|30\|60\|sempre>` | ultima scelta, all'inizio `10` | Minuti per cui ricordare un computer scollegato; dopo serve di nuovo il codice. Vedi [Nome, Ricorda e Dimentica](#nome-ricorda-e-dimentica). |
 | `--no-splash` | spento | Senza l'animazione di avvio. |
+| `--no-splash-sound` | spento | L'animazione di avvio senza i suoni. |
 | `--display <N>` | `0` | Schermo su cui aprirsi, se ce n'è più di uno (0 = il primo). |
 | `--windowed` | spento | In finestra invece che a schermo intero. |
 | `--confirm` | spento | Quando Konnekta chiede l'associazione serve anche **Invio** su kerblam! (o *Accetta* nella barra). |
@@ -568,7 +573,8 @@ WifiLock per la scoperta e lo streaming via Wi-Fi.
 │   ├── store.rs       # identity.json, trusted.json e settings.json, nome casuale, Ricorda
 │   ├── media.rs       # decoder H.264 e buffer audio
 │   ├── ui.rs          # finestra SDL2, schermate, barra dei comandi, nome, audio
-│   ├── splash.rs      # animazione di avvio
+│   ├── splash.rs      # animazione di avvio e i suoi tempi (cue)
+│   ├── sfx.rs         # suoni dell'animazione, sintetizzati all'avvio
 │   ├── art.rs         # disegno in software e geometria dell'icona
 │   └── android.rs     # ingresso SDL_main, log su logcat, cartella dati (solo Android)
 ├── android/

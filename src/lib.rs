@@ -13,6 +13,7 @@ mod crypto;
 mod media;
 mod net;
 mod proto;
+mod sfx;
 mod splash;
 mod store;
 mod ui;
@@ -71,6 +72,10 @@ pub struct Args {
     /// Senza l'animazione di avvio.
     #[arg(long)]
     no_splash: bool,
+
+    /// L'animazione di avvio senza i suoni.
+    #[arg(long)]
+    no_splash_sound: bool,
 
     /// Schermo su cui aprirsi (0 = il primo).
     #[arg(long, default_value_t = 0)]
@@ -229,6 +234,7 @@ pub fn run(args: Args) -> Result<()> {
             fps,
             remember,
             splash: !args.no_splash,
+            splash_sound: !args.no_splash_sound,
             data_dir,
         },
     );

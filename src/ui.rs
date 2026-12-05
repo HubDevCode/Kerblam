@@ -130,6 +130,8 @@ pub struct UiOptions {
     pub remember: Remember,
     /// L'animazione di avvio.
     pub splash: bool,
+    /// I suoni dell'animazione di avvio.
+    pub splash_sound: bool,
     /// Dove salvare le scelte fatte dal menu.
     pub data_dir: std::path::PathBuf,
 }
@@ -221,8 +223,10 @@ impl AudioCallback for Player {
 
     fn callback(&mut self, out: &mut [i16]) {
         let mut q = self.shared.audio.lock().unwrap();
+        let mut fx = self.shared.sfx.lock().unwrap();
         for s in out.iter_mut() {
-            *s = q.pop_front().unwrap_or(0);
+            let a = q.pop_front().unwrap_or(0);
+            *s = a.saturating_add(fx.pop_front().unwrap_or(0));
         }
     }
 }
@@ -443,7 +447,8 @@ pub fn run(
     };
     let mut splash = if opts.splash {
         let (ww, wh) = canvas.output_size().unwrap_or((1280, 720));
-        match Splash::new(&tc, &mut text, ww, wh, &opts.name) {
+        let sound = opts.splash_sound.then(|| shared.clone());
+        match Splash::new(&tc, &mut text, ww, wh, &opts.name, sound) {
             Ok(s) => Some(s),
             Err(e) => {
                 tracing::warn!("animazione di avvio: {e:#}");

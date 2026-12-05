@@ -37,6 +37,9 @@ pub struct Shared {
     pub audio: Mutex<VecDeque<i16>>,
     /// Il video è attivo (nasconde le schermate di stato).
     pub video_live: AtomicBool,
+    /// Effetti sonori (l'animazione di avvio), sommati all'audio del
+    /// computer.
+    pub sfx: Mutex<VecDeque<i16>>,
 }
 
 impl Shared {
@@ -59,6 +62,25 @@ impl Shared {
 
     pub fn clear_audio(&self) {
         self.audio.lock().unwrap().clear();
+    }
+
+    /// Suona `pcm` (interleaved, stereo) saltando i primi `skip` campioni.
+    pub fn play_sfx(&self, pcm: Vec<i16>, skip: usize) {
+        let skip = skip - skip % CHANNELS as usize;
+        let mut q = self.sfx.lock().unwrap();
+        q.clear();
+        q.extend(pcm.into_iter().skip(skip));
+    }
+
+    /// Ferma gli effetti sfumandoli in 25 ms, senza schiocchi.
+    pub fn fade_sfx(&self) {
+        let mut q = self.sfx.lock().unwrap();
+        let keep = (SAMPLE_RATE as usize * CHANNELS as usize * 25 / 1000).min(q.len());
+        q.truncate(keep - keep % CHANNELS as usize);
+        let n = q.len().max(1) as f32;
+        for (i, s) in q.iter_mut().enumerate() {
+            *s = (*s as f32 * (1.0 - i as f32 / n)) as i16;
+        }
     }
 }
 
