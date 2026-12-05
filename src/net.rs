@@ -3,9 +3,14 @@
 //! kerblam! si comporta come un dispositivo Konnekta di tipo `tv`:
 //! - si annuncia via UDP (porta 17160) e mDNS (`_konnekta._tcp`), così il
 //!   computer lo vede e si collega da solo;
-//! - accetta connessioni TLS (porte 17160–17168) e, se serve, chiama lui il
-//!   computer (annunci ricevuti, indirizzi `--connect`, ultimo indirizzo noto);
-//! - si associa con il codice a 64 bit di Konnekta, mostrato a schermo intero;
+//! - accetta connessioni TLS (porte 17160–17168); chiama lui soltanto i
+//!   computer già associati (ultimo indirizzo noto) e gli indirizzi
+//!   `--connect`;
+//! - non chiede mai l'associazione: aspetta che in Konnekta si prema
+//!   "Associa", mostra il codice a 64 bit a schermo intero e considera fatta
+//!   l'associazione solo quando Konnekta la conferma;
+//! - dimentica un computer scollegato da più del tempo scelto con "Ricorda":
+//!   dopo serve di nuovo il codice;
 //! - una volta associato chiede i flussi `konnekta.extend` (monitor virtuale)
 //!   o `konnekta.desktop` (lo schermo così com'è) e `konnekta.systemaudio`,
 //!   e li riceve sui canali TLS laterali con il certificato fissato.
@@ -13,7 +18,7 @@
 use crate::crypto::{self, Expect, LocalIdentity};
 use crate::media::{Shared, VideoMsg};
 use crate::proto::{self, Identity, Packet, StreamMessage, StreamParams};
-use crate::store::Store;
+use crate::store::{Remember, Store};
 use crate::ui::{Command, UiMsg};
 use anyhow::{Context, Result, bail};
 use rustls_pki_types::ServerName;
@@ -25,14 +30,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Tempo per accettare con Invio una richiesta di Konnekta (`--confirm`).
 const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
-/// Konnekta aspetta 30 s prima di accettare una nuova richiesta dopo una
-/// scaduta o ritirata.
-const PAIR_RETRY: Duration = Duration::from_secs(35);
+/// Tempo per la conferma del codice in Konnekta (la sua richiesta scade a 30 s).
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_CLOCK_SKEW: u64 = 1800;
 /// Senza risposta a una richiesta di flusso entro questo tempo, si avvisa.
 const OFFER_TIMEOUT: Duration = Duration::from_secs(8);
@@ -83,7 +88,9 @@ pub enum AudioMode {
 }
 
 pub struct Options {
+    /// Nome iniziale; cambia dal menu.
     pub name: String,
+    pub remember: Remember,
     pub video: VideoMode,
     pub audio: AudioMode,
     pub connect: Vec<String>,
@@ -107,9 +114,10 @@ struct LinkSlot {
 enum LinkCmd {
     AcceptPair,
     RejectPair,
-    RequestPair,
     Restart,
     Resume,
+    /// Dimentica l'associazione (anche in Konnekta).
+    Forget,
     Close,
 }
 
@@ -129,6 +137,15 @@ pub struct Net {
     /// Immagini al secondo chieste a Konnekta (30 o 60), cambiano dal menu.
     fps: AtomicU32,
     dialing: Mutex<HashMap<String, Instant>>,
+    /// Il nome con cui kerblam! compare in Konnekta.
+    name: Mutex<String>,
+    remember: Mutex<Remember>,
+    mdns: Mutex<Option<mdns_sd::ServiceDaemon>>,
+    /// Sveglia gli annunci e le chiamate (per esempio dopo un cambio di nome).
+    wake: Notify,
+    /// La schermata d'attesa mostrata, da aggiornare (`Some(computer)`), o
+    /// `None` se a schermo c'è altro.
+    waiting: Mutex<Option<Option<String>>>,
 }
 
 impl Net {
@@ -142,6 +159,8 @@ impl Net {
     ) -> Arc<Self> {
         let mode = opts.video;
         let fps = opts.fps;
+        let name = opts.name.clone();
+        let remember = opts.remember;
         Arc::new(Self {
             local,
             opts,
@@ -156,7 +175,16 @@ impl Net {
             mode: Mutex::new(mode),
             fps: AtomicU32::new(fps),
             dialing: Mutex::default(),
+            name: Mutex::new(name),
+            remember: Mutex::new(remember),
+            mdns: Mutex::default(),
+            wake: Notify::new(),
+            waiting: Mutex::default(),
         })
+    }
+
+    fn name(&self) -> String {
+        self.name.lock().unwrap().clone()
     }
 
     fn tcp_port(&self) -> u16 {
@@ -168,6 +196,11 @@ impl Net {
     }
 
     fn status(&self, title: impl Into<String>, detail: impl Into<String>) {
+        *self.waiting.lock().unwrap() = None;
+        self.show(title, detail);
+    }
+
+    fn show(&self, title: impl Into<String>, detail: impl Into<String>) {
         self.ui(UiMsg::Status {
             title: title.into(),
             detail: detail.into(),
@@ -179,28 +212,162 @@ impl Net {
     }
 
     fn idle_status(&self) {
+        self.waiting_status(None);
+    }
+
+    /// La schermata d'attesa: nessun computer (`None`) o un computer
+    /// collegato ma non associato.
+    fn waiting_status(&self, computer: Option<&str>) {
+        let name = self.name();
         let port = self.tcp_port();
         let addrs: Vec<String> = local_ipv4s()
             .into_iter()
             .map(|ip| format!("{ip}:{port}"))
             .collect();
-        let paired: Vec<String> = self
+        let max = self.remember.lock().unwrap().millis();
+        let now = proto::now_millis();
+        let remembered: Vec<String> = self
             .store
             .lock()
             .unwrap()
             .devices
             .values()
-            .map(|d| d.name.clone())
+            .map(|d| match (d.disconnected_at, max) {
+                (Some(t), Some(max)) => {
+                    let min = ((max - (now - t)).max(0) as u64).div_ceil(60_000).max(1);
+                    format!("{} (ancora {min} min)", d.name)
+                }
+                _ => d.name.clone(),
+            })
             .collect();
-        let mut detail =
-            String::from("Apri Konnekta sul computer: kerblam! compare da solo tra i dispositivi.");
-        if !paired.is_empty() {
-            detail.push_str(&format!("\nAssociato a: {}", paired.join(", ")));
+        let (title, mut detail) = match computer {
+            None => (
+                "In attesa di Konnekta".to_string(),
+                format!(
+                    "Apri Konnekta sul computer, nella stessa rete.\n\
+                     Scegli «{name}» tra i dispositivi e premi Associa: qui comparirà il codice."
+                ),
+            ),
+            Some(pc) => (
+                "In attesa dell'associazione".to_string(),
+                format!(
+                    "{pc} vede questo schermo.\n\
+                     In Konnekta scegli «{name}» e premi Associa: qui comparirà il codice."
+                ),
+            ),
+        };
+        if !remembered.is_empty() {
+            detail.push_str(&format!(
+                "\nSi ricollega da solo a: {}",
+                remembered.join(", ")
+            ));
         }
         if !addrs.is_empty() {
             detail.push_str(&format!("\nIndirizzo: {}", addrs.join("  ")));
         }
-        self.status("In attesa di Konnekta", detail);
+        *self.waiting.lock().unwrap() = Some(computer.map(str::to_owned));
+        self.show(title, detail);
+    }
+
+    /// Aggiorna la schermata d'attesa, se è quella mostrata.
+    fn refresh_waiting(&self) {
+        let w = self.waiting.lock().unwrap().clone();
+        if let Some(pc) = w {
+            self.waiting_status(pc.as_deref());
+        }
+    }
+
+    /// Dimentica i computer scollegati da più del tempo scelto.
+    fn forget_expired(&self) {
+        let Some(max) = self.remember.lock().unwrap().millis() else {
+            return;
+        };
+        let names = self
+            .store
+            .lock()
+            .unwrap()
+            .forget_expired(max, proto::now_millis());
+        if !names.is_empty() {
+            tracing::info!(?names, "computer dimenticati: scollegati da troppo tempo");
+            self.toast(format!(
+                "Dimenticato {}: per ricollegarlo serve di nuovo il codice",
+                names.join(", ")
+            ));
+            self.refresh_waiting();
+        }
+    }
+
+    /// A programma chiuso i computer collegati risultano scollegati da ora.
+    pub fn shutdown(&self) {
+        let now = proto::now_millis();
+        let ids: Vec<String> = self
+            .links
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, s)| s.paired.load(Ordering::Relaxed))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut store = self.store.lock().unwrap();
+        for id in ids {
+            store.update(&id, |d| d.disconnected_at = Some(now));
+        }
+    }
+
+    /// Nuovo nome: annunci e mDNS aggiornati, collegamenti rifatti perché
+    /// Konnekta riceva la nuova identità. Il `deviceId` resta lo stesso, così
+    /// Konnekta sa che è lo stesso schermo e aggiorna solo il nome.
+    fn rename(self: &Arc<Self>, name: String) {
+        if *self.name.lock().unwrap() == name {
+            return;
+        }
+        tracing::info!(%name, "nuovo nome");
+        *self.name.lock().unwrap() = name;
+        if let Some(d) = self.mdns.lock().unwrap().as_ref() {
+            match self.mdns_info() {
+                Ok(info) => {
+                    if let Err(e) = d.register(info) {
+                        tracing::warn!("mDNS: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("mDNS: {e:#}"),
+            }
+        }
+        self.refresh_waiting();
+        for s in self.links.lock().unwrap().values() {
+            let _ = s.cmd.send(LinkCmd::Close);
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            this.dialing.lock().unwrap().clear();
+            this.wake.notify_waiters();
+        });
+    }
+
+    fn forget_all(&self) {
+        for s in self.links.lock().unwrap().values() {
+            let _ = s.cmd.send(LinkCmd::Forget);
+        }
+        let names = self.store.lock().unwrap().remove_all();
+        tracing::info!(?names, "computer dimenticati dal menu");
+        self.toast(if names.is_empty() {
+            "Nessun computer da dimenticare".to_string()
+        } else {
+            format!(
+                "Dimenticato {}: per ricollegarlo serve di nuovo il codice",
+                names.join(", ")
+            )
+        });
+        self.refresh_waiting();
+    }
+
+    /// Aspetta `d`, o meno se qualcuno sveglia.
+    async fn nap(&self, d: Duration) {
+        tokio::select! {
+            _ = tokio::time::sleep(d) => {}
+            _ = self.wake.notified() => {}
+        }
     }
 
     // --- avvio -------------------------------------------------------------------
@@ -216,29 +383,43 @@ impl Net {
         let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
         self.tcp_port.store(port, Ordering::Relaxed);
         tracing::info!(port, device = %self.local.device_id, "in ascolto");
+        // Chi era collegato quando kerblam! si è chiuso di colpo risulta
+        // scollegato da adesso; chi è scollegato da troppo viene dimenticato.
+        self.store
+            .lock()
+            .unwrap()
+            .mark_all_disconnected(proto::now_millis());
+        self.forget_expired();
         self.idle_status();
 
         tokio::spawn(self.clone().accept_loop(listener));
-        let _mdns = if self.opts.discovery {
+        if self.opts.discovery {
             tokio::spawn(self.clone().udp_loop());
-            match self.clone().start_mdns() {
-                Ok(m) => Some(m),
-                Err(e) => {
-                    tracing::warn!("mDNS non disponibile: {e:#}");
-                    None
-                }
+            if let Err(e) = self.clone().start_mdns() {
+                tracing::warn!("mDNS non disponibile: {e:#}");
             }
-        } else {
-            None
-        };
+        }
         tokio::spawn(self.clone().redial_loop());
 
         while let Some(c) = cmds.recv().await {
             let lc = match c {
                 Command::AcceptPair => LinkCmd::AcceptPair,
                 Command::RejectPair => LinkCmd::RejectPair,
-                Command::RequestPair => LinkCmd::RequestPair,
                 Command::Resume => LinkCmd::Resume,
+                Command::Rename(name) => {
+                    self.rename(name);
+                    continue;
+                }
+                Command::Remember(r) => {
+                    *self.remember.lock().unwrap() = r;
+                    self.forget_expired();
+                    self.refresh_waiting();
+                    continue;
+                }
+                Command::Forget => {
+                    self.forget_all();
+                    continue;
+                }
                 Command::ToggleMode => {
                     let mut m = self.mode.lock().unwrap();
                     *m = match *m {
@@ -364,7 +545,7 @@ impl Net {
             loop {
                 let ann = proto::identity_packet(
                     &this.local.device_id,
-                    &this.opts.name,
+                    &this.name(),
                     this.tcp_port(),
                     false,
                 )
@@ -373,7 +554,8 @@ impl Net {
                     let _ = tx.send_to(&ann, SocketAddr::new(ip, proto::UDP_PORT)).await;
                 }
                 let linked = !this.links.lock().unwrap().is_empty();
-                tokio::time::sleep(Duration::from_secs(if linked { 60 } else { 5 })).await;
+                this.nap(Duration::from_secs(if linked { 60 } else { 5 }))
+                    .await;
             }
         });
         let mut buf = vec![0u8; proto::MAX_IDENTITY_LEN];
@@ -391,26 +573,32 @@ impl Net {
         }
     }
 
+    /// Un computer si annuncia: lo chiamiamo solo se è già associato. Gli
+    /// altri ci chiamano da soli (ci vedono dai nostri annunci) e
+    /// l'associazione parte da Konnekta, quando l'utente la chiede.
     fn on_announcement(self: &Arc<Self>, id: String, addr: SocketAddr) {
-        if id == self.local.device_id || self.is_linked(&id) || !self.should_dial(&id) {
+        if id == self.local.device_id
+            || self.is_linked(&id)
+            || self.store.lock().unwrap().get(&id).is_none()
+            || !self.should_dial(&id)
+        {
             return;
         }
-        tracing::debug!(%addr, device = %id, "computer Konnekta trovato");
+        tracing::debug!(%addr, device = %id, "computer associato trovato");
         self.spawn_dial(addr, Some(id));
     }
 
-    fn start_mdns(self: Arc<Self>) -> Result<mdns_sd::ServiceDaemon> {
-        use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
-        let daemon = ServiceDaemon::new()?;
+    fn mdns_info(&self) -> Result<mdns_sd::ServiceInfo> {
         let id = self.local.device_id.clone();
         let host = format!("{id}.local.");
+        let name = self.name();
         let props = [
             ("id", id.as_str()),
-            ("name", self.opts.name.as_str()),
+            ("name", name.as_str()),
             ("type", "tv"),
             ("v", "1"),
         ];
-        let info = ServiceInfo::new(
+        Ok(mdns_sd::ServiceInfo::new(
             proto::MDNS_SERVICE,
             &id,
             &host,
@@ -418,8 +606,13 @@ impl Net {
             self.tcp_port(),
             &props[..],
         )?
-        .enable_addr_auto();
-        daemon.register(info)?;
+        .enable_addr_auto())
+    }
+
+    fn start_mdns(self: Arc<Self>) -> Result<()> {
+        use mdns_sd::{ServiceDaemon, ServiceEvent};
+        let daemon = ServiceDaemon::new()?;
+        daemon.register(self.mdns_info()?)?;
         let rx = daemon.browse(proto::MDNS_SERVICE)?;
         let rt = tokio::runtime::Handle::current();
         let this = self.clone();
@@ -445,13 +638,15 @@ impl Net {
                     }
                 }
             })?;
-        Ok(daemon)
+        *self.mdns.lock().unwrap() = Some(daemon);
+        Ok(())
     }
 
     /// I computer associati e gli indirizzi `--connect`, finché non sono
-    /// collegati.
+    /// collegati; intanto dimentica chi è scollegato da troppo.
     async fn redial_loop(self: Arc<Self>) {
         loop {
+            self.forget_expired();
             let trusted: Vec<(String, IpAddr, u16)> = self
                 .store
                 .lock()
@@ -475,7 +670,9 @@ impl Net {
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            // Il conto alla rovescia dei computer ricordati.
+            self.refresh_waiting();
+            self.nap(Duration::from_secs(10)).await;
         }
     }
 
@@ -499,12 +696,7 @@ impl Net {
             .map(|c| c.as_ref().to_vec())
             .context("il computer non ha presentato un certificato")?;
         let mut stream = BufReader::new(tls);
-        let me = proto::identity_packet(
-            &self.local.device_id,
-            &self.opts.name,
-            self.tcp_port(),
-            true,
-        );
+        let me = proto::identity_packet(&self.local.device_id, &self.name(), self.tcp_port(), true);
         stream.get_mut().write_all(&me.to_line()).await?;
         stream.get_mut().flush().await?;
         let line = tokio::time::timeout(
@@ -639,7 +831,7 @@ impl Net {
             } else {
                 Pair::NotPaired
             },
-            pair_retry_at: None,
+            told_unpaired: false,
             video: None,
             audio: None,
             video_mode: *self.mode.lock().unwrap(),
@@ -652,10 +844,20 @@ impl Net {
         reader.abort();
         writer.abort();
 
+        let was_paired = link.pair == Pair::Paired;
         {
             let mut links = self.links.lock().unwrap();
             if links.get(&id).is_some_and(|s| s.link_id == link_id) {
                 links.remove(&id);
+            }
+            // Da adesso parte il tempo di "Ricorda" (se non c'è già un
+            // collegamento nuovo con lo stesso computer).
+            if was_paired && !links.contains_key(&id) {
+                let now = proto::now_millis();
+                self.store
+                    .lock()
+                    .unwrap()
+                    .update(&id, |d| d.disconnected_at = Some(now));
             }
         }
         tracing::info!(device = %ident.device_name, "computer scollegato");
@@ -697,21 +899,18 @@ impl Net {
 
 // --- un collegamento --------------------------------------------------------
 
+/// L'associazione la chiede sempre Konnekta: kerblam! risponde.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Pair {
     NotPaired,
-    /// Abbiamo chiesto noi; Konnekta deve accettare.
-    RequestedByUs {
-        ts: u64,
-        since: Instant,
-    },
-    /// Konnekta ha accettato; aspettiamo la conferma locale (`--confirm`).
-    Confirm {
-        ts: u64,
-        since: Instant,
-    },
-    /// Ha chiesto Konnekta; aspettiamo la conferma locale (`--confirm`).
+    /// Ha chiesto Konnekta; aspettiamo Invio su kerblam! (`--confirm`).
     RequestedByPeer {
+        ts: u64,
+        since: Instant,
+    },
+    /// Abbiamo detto sì e mostriamo il codice: l'utente lo confronta in
+    /// Konnekta e conferma. Konnekta lo segnala mandando i permessi.
+    AwaitConfirm {
         ts: u64,
         since: Instant,
     },
@@ -721,9 +920,7 @@ enum Pair {
 impl Pair {
     fn since(&self) -> Option<Instant> {
         match self {
-            Self::RequestedByUs { since, .. }
-            | Self::Confirm { since, .. }
-            | Self::RequestedByPeer { since, .. } => Some(*since),
+            Self::RequestedByPeer { since, .. } | Self::AwaitConfirm { since, .. } => Some(*since),
             _ => None,
         }
     }
@@ -825,7 +1022,8 @@ struct Link {
     ev_tx: mpsc::UnboundedSender<LinkEvent>,
     paired_flag: Arc<AtomicBool>,
     pair: Pair,
-    pair_retry_at: Option<Instant>,
+    /// Abbiamo già detto a Konnekta che non siamo (più) associati.
+    told_unpaired: bool,
     video: Option<Session>,
     audio: Option<Session>,
     video_mode: VideoMode,
@@ -846,13 +1044,7 @@ impl Link {
         if self.pair == Pair::Paired {
             self.on_paired().await;
         } else {
-            // Konnekta registra il collegamento subito dopo le identità:
-            // la richiesta parte un attimo dopo per non andare persa.
-            self.pair_retry_at = Some(Instant::now() + Duration::from_millis(700));
-            self.net.status(
-                format!("{} trovato", self.name),
-                "Richiesta di associazione in arrivo…",
-            );
+            self.net.waiting_status(Some(&self.name));
         }
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
@@ -897,19 +1089,26 @@ impl Link {
 
     // --- associazione ----------------------------------------------------------
 
-    async fn request_pair(&mut self) {
-        let ts = proto::now_secs();
-        self.send_pair(true, Some(ts)).await;
-        self.pair = Pair::RequestedByUs {
-            ts,
-            since: Instant::now(),
-        };
-        tracing::info!(device = %self.name, "richiesta di associazione inviata");
+    fn show_code(&self, ts: u64, ask: bool) {
         self.net.ui(UiMsg::Pairing {
             device: self.name.clone(),
             code: self.code(ts),
-            ask: false,
+            ask,
         });
+    }
+
+    /// Fine di un'associazione non riuscita: torna la schermata d'attesa, o
+    /// un messaggio.
+    fn pair_failed(&mut self, why: Option<String>) {
+        self.pair = Pair::NotPaired;
+        self.net.ui(UiMsg::PairingDone);
+        match why {
+            Some(why) => self.net.status(
+                "Associazione non riuscita",
+                format!("{why}\nPer riprovare, in Konnekta premi di nuovo Associa."),
+            ),
+            None => self.net.waiting_status(Some(&self.name)),
+        }
     }
 
     async fn on_pair(&mut self, p: &Packet) {
@@ -917,22 +1116,7 @@ impl Link {
         let ts = p.body.get("timestamp").and_then(Value::as_u64);
         if pair {
             match self.pair {
-                Pair::RequestedByUs { ts, .. } => {
-                    if self.net.opts.confirm {
-                        self.pair = Pair::Confirm {
-                            ts,
-                            since: Instant::now(),
-                        };
-                        self.net.ui(UiMsg::Pairing {
-                            device: self.name.clone(),
-                            code: self.code(ts),
-                            ask: true,
-                        });
-                    } else {
-                        self.pin().await;
-                    }
-                }
-                Pair::Confirm { .. } => {}
+                Pair::AwaitConfirm { .. } => {}
                 Pair::Paired => {
                     // Il computer ha perso il certificato: rispondiamo solo a
                     // una richiesta nuova, mai a una risposta.
@@ -950,83 +1134,68 @@ impl Link {
                     }
                     if ts.abs_diff(proto::now_secs()) > MAX_CLOCK_SKEW {
                         self.send_pair(false, None).await;
-                        self.net.status(
-                            "Associazione rifiutata",
-                            "Gli orologi del computer e di kerblam! sono troppo diversi.",
-                        );
+                        self.pair_failed(Some(
+                            "Gli orologi del computer e di kerblam! sono troppo diversi: \
+                             sistema data e ora."
+                                .into(),
+                        ));
                         return;
                     }
-                    self.pair = Pair::RequestedByPeer {
-                        ts,
-                        since: Instant::now(),
-                    };
+                    tracing::info!(device = %self.name, "richiesta di associazione da Konnekta");
+                    self.told_unpaired = false;
                     if self.net.opts.confirm {
-                        self.net.ui(UiMsg::Pairing {
-                            device: self.name.clone(),
-                            code: self.code(ts),
-                            ask: true,
-                        });
+                        self.pair = Pair::RequestedByPeer {
+                            ts,
+                            since: Instant::now(),
+                        };
+                        self.show_code(ts, true);
                     } else {
-                        // kerblam! è uno schermo: accetta e mostra il codice,
-                        // che l'utente confronta su Konnekta prima di confermare.
-                        self.net.ui(UiMsg::Pairing {
-                            device: self.name.clone(),
-                            code: self.code(ts),
-                            ask: false,
-                        });
-                        self.accept_peer().await;
+                        // kerblam! è uno schermo: dice sì e mostra il codice,
+                        // che l'utente confronta in Konnekta prima di confermare.
+                        self.show_code(ts, false);
+                        self.accept_peer(ts).await;
                     }
                 }
             }
         } else {
             match self.pair {
-                Pair::RequestedByUs { since, .. }
-                    if since.elapsed() < Duration::from_secs(2)
-                        || since.elapsed() > PAIR_TIMEOUT - Duration::from_secs(3) =>
-                {
-                    // Troppo presto per essere una persona: Konnekta limita le
-                    // richieste ravvicinate (30 s dopo una scaduta o interrotta).
-                    self.pair = Pair::NotPaired;
-                    self.net.ui(UiMsg::PairingDone);
-                    self.pair_retry_at = Some(Instant::now() + PAIR_RETRY);
-                    self.net.status(
-                        format!("{} trovato", self.name),
-                        "Nessuna risposta per ora: nuova richiesta tra 35 secondi (o premi P).",
-                    );
-                }
-                Pair::RequestedByUs { .. } | Pair::Confirm { .. } => {
-                    self.pair = Pair::NotPaired;
-                    self.net.ui(UiMsg::PairingDone);
-                    self.net.status(
-                        "Associazione rifiutata",
-                        format!(
-                            "{} ha rifiutato l'associazione.\nPremi P per chiederla di nuovo.",
-                            self.name
-                        ),
-                    );
-                }
-                Pair::RequestedByPeer { .. } => {
-                    self.pair = Pair::NotPaired;
-                    self.net.ui(UiMsg::PairingDone);
+                Pair::RequestedByPeer { .. } => self.pair_failed(None),
+                Pair::AwaitConfirm { .. } => {
+                    tracing::info!(device = %self.name, "associazione rifiutata in Konnekta");
+                    self.pair_failed(Some(format!(
+                        "{} ha rifiutato o annullato l'associazione.",
+                        self.name
+                    )));
                 }
                 Pair::Paired => {
                     tracing::info!(device = %self.name, "associazione rimossa dal computer");
                     self.unpair().await;
+                    self.net.status(
+                        "Associazione rimossa",
+                        format!(
+                            "{} ha dissociato questo schermo.\n\
+                             Per riassociarlo, in Konnekta premi di nuovo Associa.",
+                            self.name
+                        ),
+                    );
                 }
                 Pair::NotPaired => {}
             }
         }
     }
 
-    /// Konnekta ha chiesto: fissiamo il certificato e rispondiamo.
-    async fn accept_peer(&mut self) {
-        self.store_pin();
+    /// Diciamo sì alla richiesta di Konnekta; ora tocca all'utente
+    /// confermare il codice in Konnekta.
+    async fn accept_peer(&mut self, ts: u64) {
         self.send_pair(true, None).await;
-        self.set_paired().await;
+        self.pair = Pair::AwaitConfirm {
+            ts,
+            since: Instant::now(),
+        };
     }
 
-    /// Konnekta ha accettato la nostra richiesta.
-    async fn pin(&mut self) {
+    /// Konnekta ha confermato: fissiamo il suo certificato.
+    async fn confirmed(&mut self) {
         self.store_pin();
         self.set_paired().await;
     }
@@ -1076,6 +1245,7 @@ impl Link {
             if self.tcp_port.is_some() {
                 d.last_port = self.tcp_port;
             }
+            d.disconnected_at = None;
         });
         self.send_permissions().await;
         self.video_retry.after(Duration::from_millis(800));
@@ -1086,18 +1256,12 @@ impl Link {
         );
     }
 
+    /// Non più associati: certificato dimenticato, flussi fermati.
     async fn unpair(&mut self) {
         self.net.store.lock().unwrap().remove(&self.id);
         self.paired_flag.store(false, Ordering::Relaxed);
         self.pair = Pair::NotPaired;
         self.stop_all(false).await;
-        self.net.status(
-            "Associazione rimossa",
-            format!(
-                "{} ha rimosso kerblam!.\nPremi P per chiedere di nuovo l'associazione.",
-                self.name
-            ),
-        );
     }
 
     // --- permessi ---------------------------------------------------------------
@@ -1420,23 +1584,29 @@ impl Link {
 
     async fn on_command(&mut self, c: LinkCmd) {
         match c {
-            LinkCmd::AcceptPair => match self.pair {
-                Pair::Confirm { .. } => self.pin().await,
-                Pair::RequestedByPeer { .. } => self.accept_peer().await,
-                _ => {}
-            },
+            LinkCmd::AcceptPair => {
+                if let Pair::RequestedByPeer { ts, .. } = self.pair {
+                    self.show_code(ts, false);
+                    self.accept_peer(ts).await;
+                }
+            }
             LinkCmd::RejectPair => {
                 if self.pair.since().is_some() {
                     self.send_pair(false, None).await;
-                    self.pair = Pair::NotPaired;
-                    self.net.ui(UiMsg::PairingDone);
-                    self.net
-                        .status("Associazione rifiutata", "Premi P per chiederla di nuovo.");
+                    self.pair_failed(Some("Associazione rifiutata su kerblam!.".into()));
                 }
             }
-            LinkCmd::RequestPair => {
-                if self.pair == Pair::NotPaired {
-                    self.request_pair().await;
+            LinkCmd::Forget => {
+                if self.pair != Pair::NotPaired {
+                    self.send_pair(false, None).await;
+                    self.told_unpaired = true;
+                    if self.pair.since().is_some() {
+                        self.net.ui(UiMsg::PairingDone);
+                    }
+                    self.stop_video(true).await;
+                    self.stop_audio(true).await;
+                    self.unpair().await;
+                    self.net.waiting_status(Some(&self.name));
                 }
             }
             LinkCmd::Restart => {
@@ -1472,8 +1642,22 @@ impl Link {
             proto::IDENTITY => return,
             _ => {}
         }
-        if self.pair != Pair::Paired {
-            return;
+        match self.pair {
+            Pair::Paired => {}
+            // Konnekta manda i permessi appena l'utente conferma il codice.
+            Pair::AwaitConfirm { .. } => self.confirmed().await,
+            Pair::RequestedByPeer { .. } => return,
+            Pair::NotPaired => {
+                // Konnekta ci crede ancora associati, ma noi lo abbiamo
+                // dimenticato (tempo di "Ricorda" scaduto o "Dimentica"):
+                // glielo diciamo, così anche lui chiede di nuovo il codice.
+                if !self.told_unpaired {
+                    self.told_unpaired = true;
+                    tracing::info!(device = %self.name, "associazione dimenticata: lo dico a Konnekta");
+                    self.send_pair(false, None).await;
+                }
+                return;
+            }
         }
         match p.packet_type.as_str() {
             proto::PERMISSIONS => self.on_permissions(&p).await,
@@ -1488,28 +1672,18 @@ impl Link {
     }
 
     async fn tick(&mut self) {
-        // Associazione.
-        if let Some(since) = self.pair.since()
-            && since.elapsed() > PAIR_TIMEOUT
-        {
-            let ours = matches!(self.pair, Pair::RequestedByUs { .. });
+        // Associazione aperta da troppo.
+        let expired = match self.pair {
+            Pair::RequestedByPeer { since, .. } => since.elapsed() > PAIR_TIMEOUT,
+            Pair::AwaitConfirm { since, .. } => since.elapsed() > CONFIRM_TIMEOUT,
+            _ => false,
+        };
+        if expired {
             self.send_pair(false, None).await;
-            self.pair = Pair::NotPaired;
-            self.net.ui(UiMsg::PairingDone);
-            if ours {
-                self.pair_retry_at = Some(Instant::now() + PAIR_RETRY);
-                self.net.status(
-                    "Associazione scaduta",
-                    format!(
-                        "Nessuna risposta da {}: nuova richiesta tra poco (o premi P).",
-                        self.name
-                    ),
-                );
-            }
-        }
-        if self.pair == Pair::NotPaired && self.pair_retry_at.is_some_and(|t| Instant::now() >= t) {
-            self.pair_retry_at = None;
-            self.request_pair().await;
+            self.pair_failed(Some(format!(
+                "Il codice non è stato confermato in tempo su {}.",
+                self.name
+            )));
         }
         if self.pair != Pair::Paired {
             return;
@@ -1538,7 +1712,7 @@ impl Link {
                     format!("{} non condivide lo schermo", self.name),
                     format!(
                         "In Konnekta apri {} e attiva i permessi \"Remote desktop\" e \"System audio\".",
-                        self.net.opts.name
+                        self.net.name()
                     ),
                 );
             }
@@ -1562,7 +1736,7 @@ impl Link {
                         format!("Collegato a {}", self.name),
                         format!(
                             "Per vedere lo schermo, in Konnekta concedi a {} il permesso \"Remote desktop\".",
-                            self.net.opts.name
+                            self.net.name()
                         ),
                     );
                 }

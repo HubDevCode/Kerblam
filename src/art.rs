@@ -90,7 +90,7 @@ impl Painter {
                     }
                 }
                 xs.sort_by(f32::total_cmp);
-                for pair in xs.chunks_exact(2) {
+                for pair in xs.as_chunks::<2>().0 {
                     let l = pair[0].max(x0 as f32) - x0 as f32;
                     let r = pair[1].min(x1 as f32) - x0 as f32;
                     if r > l {
@@ -252,7 +252,11 @@ pub fn icon_shapes() -> Vec<Shape> {
         // Sopra, fronte, fianco.
         shape(Part::Parcel, [255, 216, 119, 255], vec![vec![t, r, b, l]]),
         shape(Part::Parcel, AMBER, vec![vec![l, b, down(b), down(l)]]),
-        shape(Part::Parcel, [227, 162, 43, 255], vec![vec![b, r, down(r), down(b)]]),
+        shape(
+            Part::Parcel,
+            [227, 162, 43, 255],
+            vec![vec![b, r, down(r), down(b)]],
+        ),
     ];
 
     // Il nastro: sulla faccia sopra e giù per il fianco.
@@ -324,6 +328,7 @@ pub fn render_icon(size: usize, parts: impl Fn(Part) -> bool) -> Painter {
 
 // --- file dell'icona --------------------------------------------------------------
 
+#[cfg(test)]
 fn path_data(contours: &[Vec<Pt>], dx: f32, dy: f32, k: f32) -> String {
     let mut d = String::new();
     for c in contours {
@@ -341,16 +346,19 @@ fn path_data(contours: &[Vec<Pt>], dx: f32, dy: f32, k: f32) -> String {
     d
 }
 
+#[cfg(test)]
 fn num(v: f32) -> String {
     let s = format!("{v:.2}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.into() }
 }
 
+#[cfg(test)]
 fn hex_rgb(c: [u8; 4]) -> String {
     format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
+#[cfg(test)]
 pub fn icon_svg() -> String {
     let mut s = String::from(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 108 108\" width=\"512\" height=\"512\">\n\
@@ -372,6 +380,7 @@ pub fn icon_svg() -> String {
     s
 }
 
+#[cfg(test)]
 /// Vector drawable di Android: l'icona (108x108) o il banner per Android TV
 /// (320x180, l'icona senza sfondo su fondo scuro).
 pub fn icon_vector_xml(banner: bool) -> String {
@@ -426,7 +435,10 @@ mod tests {
     #[test]
     fn fill_path_covers_area() {
         let mut p = Painter::new(20, 20);
-        p.fill_path(&[vec![(2.0, 2.0), (12.0, 2.0), (12.0, 12.0), (2.0, 12.0)]], [255; 4]);
+        p.fill_path(
+            &[vec![(2.0, 2.0), (12.0, 2.0), (12.0, 12.0), (2.0, 12.0)]],
+            [255; 4],
+        );
         let alpha: u32 = p.buf.as_chunks::<4>().0.iter().map(|c| c[3] as u32).sum();
         // 10x10 pixel pieni.
         assert!((alpha as f32 / 255.0 - 100.0).abs() < 1.0);
@@ -448,7 +460,10 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let files = [
             ("assets/kerblam.svg", icon_svg()),
-            ("android/res/drawable/ic_launcher.xml", icon_vector_xml(false)),
+            (
+                "android/res/drawable/ic_launcher.xml",
+                icon_vector_xml(false),
+            ),
             ("android/res/drawable/banner.xml", icon_vector_xml(true)),
         ];
         let write = std::env::var_os("KERBLAM_WRITE_ICONS").is_some();

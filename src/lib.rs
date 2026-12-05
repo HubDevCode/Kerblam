@@ -1,9 +1,10 @@
 //! kerblam!: uno schermo per Konnekta.
 //!
-//! Si presenta sulla rete come un dispositivo Konnekta (tipo `tv`), si
-//! associa con il codice di Konnekta e mostra a schermo intero lo schermo del
-//! computer, con l'audio. Non serve nessuna modifica a Konnekta: usa il suo
-//! protocollo e i suoi flussi `extend`/`desktop` e `systemaudio`.
+//! Si presenta sulla rete come un dispositivo Konnekta (tipo `tv`), aspetta
+//! che in Konnekta si prema "Associa", mostra il codice e poi mostra a schermo
+//! intero lo schermo del computer, con l'audio. Non serve nessuna modifica a
+//! Konnekta: usa il suo protocollo e i suoi flussi `extend`/`desktop` e
+//! `systemaudio`.
 
 #[cfg(target_os = "android")]
 mod android;
@@ -12,6 +13,7 @@ mod crypto;
 mod media;
 mod net;
 mod proto;
+mod splash;
 mod store;
 mod ui;
 
@@ -23,9 +25,10 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(version, about = "Schermo a schermo intero per Konnekta, con audio")]
 pub struct Args {
-    /// Nome con cui kerblam! compare in Konnekta.
-    #[arg(long, default_value = "kerblam!")]
-    name: String,
+    /// Nome con cui kerblam! compare in Konnekta. Senza questa opzione vale
+    /// quello scelto dal menu (all'inizio `kerblam-` e quattro cifre a caso).
+    #[arg(long)]
+    name: Option<String>,
 
     /// extend: Konnekta crea un monitor virtuale delle dimensioni di
     /// kerblam! (Hyprland/Sway); mirror: mostra lo schermo del computer.
@@ -57,6 +60,17 @@ pub struct Args {
     /// l'ultima scelta fatta (all'inizio: dinamico).
     #[arg(long, value_parser = ui::FpsMode::parse)]
     fps: Option<ui::FpsMode>,
+
+    /// Per quanti minuti ricordare un computer scollegato: 5, 10, 30, 60 o
+    /// sempre. Passato il tempo serve di nuovo il codice di associazione. Si
+    /// cambia anche dal menu o con T; senza questa opzione vale l'ultima
+    /// scelta fatta (all'inizio: 10).
+    #[arg(long, value_parser = store::Remember::parse)]
+    remember: Option<store::Remember>,
+
+    /// Senza l'animazione di avvio.
+    #[arg(long)]
+    no_splash: bool,
 
     /// Schermo su cui aprirsi (0 = il primo).
     #[arg(long, default_value_t = 0)]
@@ -119,22 +133,34 @@ fn default_data_dir() -> Result<PathBuf> {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    let name = args.name.trim().to_owned();
-    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        bail!("il nome deve avere da 1 a 64 caratteri, senza caratteri di controllo");
-    }
-
     let data_dir = match args.data_dir {
         Some(d) => d,
         None => default_data_dir()?,
     };
     let identity = store::load_or_create_identity(&data_dir)?;
     let trusted = store::Store::load(&data_dir);
-    let fps = args
-        .fps
-        .or_else(|| store::load_fps(&data_dir))
-        .unwrap_or_default();
-    tracing::info!(device = %identity.device_id, dir = %data_dir.display(), "kerblam!");
+    let settings = store::load_settings(&data_dir);
+    // Il nome: `--name`, quello scelto dal menu, o uno casuale che resta.
+    let name = match args.name {
+        Some(n) => {
+            if !store::valid_name(&n) {
+                bail!("il nome deve avere da 1 a 64 caratteri, senza caratteri di controllo");
+            }
+            n.trim().to_owned()
+        }
+        None => match settings.name.filter(|n| store::valid_name(n)) {
+            Some(n) => n.trim().to_owned(),
+            None => {
+                let n = store::random_name();
+                store::update_settings(&data_dir, |s| s.name = Some(n.clone()));
+                tracing::info!(name = %n, "nome casuale scelto");
+                n
+            }
+        },
+    };
+    let fps = args.fps.or(settings.fps).unwrap_or_default();
+    let remember = args.remember.or(settings.remember).unwrap_or_default();
+    tracing::info!(device = %identity.device_id, %name, dir = %data_dir.display(), "kerblam!");
 
     let sdl = sdl2::init().map_err(|e| anyhow!("SDL: {e}"))?;
     let video = sdl.video().map_err(|e| anyhow!("SDL video: {e}"))?;
@@ -172,6 +198,7 @@ pub fn run(args: Args) -> Result<()> {
         identity,
         net::Options {
             name: name.clone(),
+            remember,
             video: args.mode,
             audio: args.audio,
             connect: args.connect,
@@ -187,7 +214,7 @@ pub fn run(args: Args) -> Result<()> {
         shared.clone(),
         video_tx,
     );
-    runtime.spawn(net.run(cmd_rx));
+    runtime.spawn(net.clone().run(cmd_rx));
 
     let r = ui::run(
         sdl,
@@ -200,9 +227,12 @@ pub fn run(args: Args) -> Result<()> {
             name,
             display: args.display,
             fps,
+            remember,
+            splash: !args.no_splash,
             data_dir,
         },
     );
+    net.shutdown();
     runtime.shutdown_timeout(std::time::Duration::from_secs(1));
     r
 }
